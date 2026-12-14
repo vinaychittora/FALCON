@@ -35,6 +35,24 @@ flowchart LR
 The two can sit side by side at a remote site (one Ethernet cable, no internet needed), or
 apart: the node outdoors and the computer indoors on the home network.
 
+## Results so far
+
+One FALCON node in a backyard in Kota, Rajasthan, 7 to 24 November 2026:
+
+- 34 species verified by a person: 15 seen on camera, 19 heard only
+- 385 camera visits and 641 sound records captured automatically
+- BirdNET named the bird right in 616 of 641 sound records (96 %)
+- Verified records can be posted to iNaturalist in one step
+
+Photos from the footage and the full species list: https://mhtr.in/falcon/
+
+## Support and collaboration
+
+FALCON is built and run by one person. If it is useful to you:
+
+- Sponsor the work (button above) or via https://buymeacoffee.com/caneandcamera
+- Researchers and nature groups: I can share data or set up a test node. Open an issue titled "Collaboration".
+
 ## What it does
 
 - **Live view** with detection boxes, and a feed of animal visits you can Confirm, Correct,
