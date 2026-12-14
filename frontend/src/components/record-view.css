@@ -129,7 +129,7 @@ dialog.rv-sheet::backdrop {
 .rv-top .rv-icon:last-child {
   margin-right: -12px;
 }
-/* The status in the popup's top bar (25 Nov, build 2b). Narrow: it takes the visit line's
+/* The status in the popup's top bar (25 Nov, release 2.0). Narrow: it takes the visit line's
    place while the state is not Connected (same height, nothing moves). Wide (900 px and
    up): its own place left of the arrows, always shown, and the visit line stays. */
 .rv-top {
@@ -211,6 +211,16 @@ dialog.rv-sheet::backdrop {
 }
 .rv-frame.spec > img {
   object-fit: fill;
+}
+/* Where the sound is playing, over the full height of the spectrogram. */
+.rv-frame.spec > .spec-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent-fill);
+  pointer-events: none;
 }
 .rv-frame .clip-box b {
   font-size: 12px;
@@ -368,6 +378,27 @@ dialog.rv-sheet::backdrop {
   background: var(--surface);
   border-bottom: 1px solid var(--line-subtle);
 }
+/* Original | Clean | Improved under a sound clip: one line, 44 px touch, in the look of
+ * the posting page's switch. */
+.rv-version {
+  flex: none;
+  margin: 2px 0;
+}
+.segmented.rv-version button {
+  min-height: 44px;
+}
+/* At phone width the switch's sides tighten (not its 44 px height) so "Jump to the call"
+   keeps one line beside it. */
+@media (max-width: 520px) {
+  .segmented.rv-version button {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+.segmented.rv-version button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
 .rv-tool,
 .rv-switch {
   min-height: 44px;
@@ -382,6 +413,7 @@ dialog.rv-sheet::backdrop {
 .rv-tool {
   padding: 0 10px;
   margin-left: -10px;
+  white-space: nowrap;
   color: var(--accent-fill);
   font-weight: 500;
 }
@@ -1103,5 +1135,43 @@ dialog.rv-sheet::backdrop {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* Review's Improved settings (13 Dec 2026): the posting page's sliders under the switch. */
+.rv-sound-settings {
+  padding: 4px 16px 8px;
+  border-bottom: 1px solid var(--line-subtle);
+}
+.rv-sound-settings .sv-reset {
+  min-height: 44px;
+}
+.rv-frame.spec > .sound-trim-cut {
+  z-index: 1;
+}
+/* A second check that does not agree: a neutral mark where an agreeing one has a tick. */
+.rv-note-mark {
+  display: inline-block;
+  width: 15px;
+  text-align: center;
+  color: var(--muted);
+  font-weight: 700;
+}
+/* Wide screens, a sound record: the picture, the player and the switch stay at the top,
+   so the Improved settings take the free space under them and nothing above moves. */
+@media (min-width: 900px), (orientation: landscape) and (max-height: 540px) and (min-width: 560px) {
+  .rv-media:has(> .rv-frame.spec) {
+    justify-content: flex-start;
+  }
+  .rv-media:has(> .rv-frame.spec) > .rv-frame.spec:first-child,
+  .rv-media:has(> .rv-frame.spec) > .rv-tools {
+    margin-top: 0;
+  }
+  .rv-media:has(> .rv-frame.spec) > .rv-tools {
+    border-bottom: 1px solid var(--line-subtle);
+  }
+  .rv-sound-settings {
+    padding: 12px 16px;
+    border-bottom: 0;
   }
 }

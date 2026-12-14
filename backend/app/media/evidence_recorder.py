@@ -10,6 +10,8 @@ Video and independently received acoustic evidence are deliberately separate.
 """
 
 import hashlib
+import io
+import logging
 import math
 import os
 import queue
@@ -30,14 +32,35 @@ import numpy as np
 from app.inference.privacy import redact_yuv420
 from app.media.base import Frame
 from app.media.crop import crop_frame
-from app.media.stay_recording import LongRecording, RecordingResult
+from app.media.stay_recording import (
+    COPY_TAGS,
+    CopyRecording,
+    LongRecording,
+    RecordingResult,
+    can_copy,
+)
 from app.schemas import BBox
 
+log = logging.getLogger(__name__)
 Result = dict[str, Any]
 # Codecs whose every frame stands alone (a node passing its webcam's MJPEG through).
 INTRA_ONLY = frozenset({"mjpeg"})
 # Shown until the new timeline holds a full clip again, then cleared.
 TIMESTAMP_FAULT = "Camera timestamps changed; clips resume in a few seconds."
+
+
+def copy_template(stream: Any) -> Any:
+    """A copy of the camera stream's codec parameters that outlives its connection:
+    a stream of an in-memory output that is never written. None when it cannot be made
+    (test doubles, unusual streams) or when the stream opened without its parameter
+    sets (no extradata): stays are then encoded as before."""
+    try:
+        if not bytes(stream.codec_context.extradata or b""):
+            return None
+        holder = av.open(io.BytesIO(), mode="w", format="mp4")
+        return holder.add_stream_from_template(stream)
+    except Exception:  # noqa: BLE001 - copying is an optimisation; encoding still works
+        return None
 
 
 @dataclass(frozen=True)
@@ -65,6 +88,9 @@ class _Generation:
     codec: str
     extradata: bytes
     rate: Fraction
+    # Codec parameters copied for recordings that store packets as received (see
+    # stay_recording.CopyRecording); None when they could not be copied.
+    template: Any = None
 
 
 @dataclass
@@ -187,8 +213,14 @@ class EvidenceRecorder:
             rate = getattr(stream, "average_rate", None)
             rate = Fraction(rate) if rate and 0 < float(rate) <= 240 else Fraction(30)
             generation = _Generation(
-                uuid4().hex, str(context.name), bytes(context.extradata or b""), rate
+                uuid4().hex, str(context.name), bytes(context.extradata or b""), rate,
+                copy_template(stream) if str(context.name) in COPY_TAGS else None,
             )
+            if generation.codec in COPY_TAGS and generation.template is None:
+                # Seen once per connection: why stays from this stream are large. A warning,
+                # because server.log shows nothing below that.
+                log.warning("Stays from this %s stream are encoded: its codec parameters could not be copied",
+                         generation.codec)
             self._generation = generation
             self._last_dts = self._rebased_at = None
             if self._fault == TIMESTAMP_FAULT:
@@ -204,7 +236,7 @@ class EvidenceRecorder:
 
     def start_recording(
         self, start_s: float, path: Path, on_done: Callable[[LongRecording, RecordingResult], None],
-        *, crop: tuple[float, float] = (0.0, 0.0), greyscale: bool = False,
+        *, crop: tuple[float, float] = (0.0, 0.0), greyscale: bool = False, mask_people: bool = True,
     ) -> LongRecording | None:
         """A continuous recording from source time start_s (pre-roll from the ring)
         until finish(); None when no stream is buffering."""
@@ -218,10 +250,16 @@ class EvidenceRecorder:
                     self._recordings = [(g, r) for g, r in self._recordings if r is not recording]
                 on_done(recording, result)
 
-            recording = LongRecording(
-                path, generation.codec, generation.extradata, generation.rate, start_s, done,
-                crop=crop, greyscale=greyscale,
-            )
+            if can_copy(generation.codec, crop, greyscale, mask_people) and generation.template is not None:
+                recording: LongRecording = CopyRecording(
+                    path, generation.codec, generation.extradata, generation.rate, start_s, done,
+                    template=generation.template,
+                )
+            else:
+                recording = LongRecording(
+                    path, generation.codec, generation.extradata, generation.rate, start_s, done,
+                    crop=crop, greyscale=greyscale,
+                )
             packets = list(self._ring)
             before = [i for i, p in enumerate(packets) if p.keyframe and p.presentation_time <= start_s]
             after = [i for i, p in enumerate(packets) if p.keyframe]

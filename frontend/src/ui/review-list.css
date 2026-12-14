@@ -863,6 +863,70 @@
   width: 96px;
   max-width: 96px;
 }
+/* The species chip (a Summary link): its exact name, and a cross that removes it. */
+.rl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  align-self: flex-start;
+  justify-self: start;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0 0 0 10px;
+  border: 1px solid var(--accent-fill);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+/* Wider than a phone: the chip stands beside the search box, so the Species field keeps
+   its label and box in line with the other filters. On a phone it stays under the box. */
+@media (min-width: 600px) {
+  .rl-fpanel .rl-species {
+    grid-template-columns: auto auto;
+    align-items: center;
+    column-gap: 8px;
+  }
+  .rl-species-t {
+    grid-column: 1 / -1;
+  }
+  .rl-fpanel .rl-species .rl-chip {
+    align-self: center;
+  }
+  /* The chip is the species filter; the box beside it is only for more words. */
+  .rl-fpanel .rl-species.has-chip input {
+    width: 140px;
+  }
+  .rl-chip > span {
+    max-width: 180px;
+  }
+}
+/* Below 1200 px the two switches are fields of the panel like any other. */
+.rl-switches {
+  display: contents;
+}
+.rl-chip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl-chip button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.rl-chip button:hover,
+.rl-chip button:focus-visible {
+  color: var(--text);
+  background: var(--surface-hover);
+}
 .rl-fpanel .certainty-legend {
   flex: 1 1 100%;
   font-size: 12px;
@@ -880,7 +944,7 @@
     max-width: none;
   }
   .rl-fpanel > .rl-score,
-  .rl-fpanel > .rl-hidden-switch {
+  .rl-fpanel .rl-hidden-switch {
     flex: 1 1 40%;
   }
 }
@@ -901,12 +965,37 @@
   .rl-fsum {
     display: none !important;
   }
-  /* One row at 1920 px and up: tighter gaps and a capped Session field. */
+  /* One row at 1920 px and up, species chip included: tighter gaps, a capped Session
+     field and the two switches one above the other. */
   .rl-filters {
-    gap: 12px;
+    gap: 10px;
   }
   .rl-filters #review-source {
-    max-width: 210px;
+    max-width: 180px;
+  }
+  .rl-filters .rl-switches {
+    display: grid;
+    gap: 2px;
+    /* One width whatever the hidden count says, so the fields after it never move. */
+    width: 172px;
+    font-variant-numeric: tabular-nums;
+  }
+  .rl-filters .rl-switches .rl-check {
+    min-height: 30px;
+  }
+  /* The Species field keeps one width with or without the chip, so nothing after it
+     moves when the chip appears or goes: the box gives the chip its room. */
+  .rl-filters .rl-species {
+    width: 292px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rl-filters .rl-species.has-chip {
+    grid-template-columns: minmax(72px, 1fr) auto;
+  }
+  .rl-filters .rl-species input,
+  .rl-filters .rl-species.has-chip input {
+    width: 100%;
+    min-width: 0;
   }
   .rl-filters .rl-hidden-switch {
     font-size: 14px;

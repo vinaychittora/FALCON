@@ -72,7 +72,14 @@ def create_app(config: Settings | None = None) -> FastAPI:
         if real:
             start_viewer_server(config.data_dir / "private" / "viewer.log")
             # Recording cleanup: daily at 22:00 UTC (03:30 India time).
-            retention_job = RetentionJob(app.state.database, app.state.evidence.root, config.data_dir / "logs")
+            def site() -> tuple[float, float] | None:
+                # The site in the saved settings, read at each pass (the night-picture floor).
+                from app.services.configuration import load_analysis_settings
+
+                saved = load_analysis_settings(config)
+                return (saved.site_lat, saved.site_lon) if saved.site_lat is not None and saved.site_lon is not None else None
+
+            retention_job = RetentionJob(app.state.database, app.state.evidence.root, config.data_dir / "logs", site)
             retention_job.start()
         heartbeat = asyncio.create_task(SystemdHeartbeat(
             lambda: app.state.live.stuck_for() < STUCK_RESTART_SECONDS
@@ -89,7 +96,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
             app.state.test_sessions.shutdown()
             app.state.live.stop(wait=True)
 
-    app = FastAPI(title="FALCON", version="2.0.0", lifespan=lifespan)
+    app = FastAPI(title="FALCON", version="2.1.0", lifespan=lifespan)
 
     app.add_middleware(LocalRequestPolicyMiddleware, upload_limit_bytes=config.upload_limit_bytes)
     app.state.remote = RemoteAccessService(config.data_dir)
@@ -121,6 +128,7 @@ def create_app(config: Settings | None = None) -> FastAPI:
     app.state.live.night_mode = app.state.nodes.night_mode
     app.state.live.restart_stream = app.state.nodes.restart_observed_stream
     app.state.live.restart_camera = app.state.nodes.restart_observed_camera
+    app.state.live.picture_from_node = app.state.nodes.observed_picture_from_node
     app.state.live.camera_damage_log = config.data_dir / "logs" / "camera-damage.jsonl"
     app.state.live.node_temperature = app.state.nodes.temperature
     app.state.appliance = ApplianceService(config, app.state.cameras, app.state.live, nodes=app.state.nodes)

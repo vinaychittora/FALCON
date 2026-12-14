@@ -29,7 +29,9 @@ describe("the posting page keeps the record that was opened", () => {
   it("says in one sentence why a visit from the address cannot be posted", () => {
     expect(linkProblem({ problems: ["Only visits you confirmed or corrected can be posted."], posted: null }))
       .toBe("This visit cannot be posted: confirm or correct it on Review first.");
-    expect(linkProblem({ problems: ["Already posted."], posted: null })).toBe("This visit is already on iNaturalist.");
+    // A visit posted before opens its panel, which asks iNaturalist about that observation.
+    const earlier = { encounter_id: "v1", observation_id: 9001, url: "u", scientific_name: "X", posted_at: "t" };
+    expect(linkProblem({ problems: ["Already posted."], posted: earlier })).toBe("");
     expect(linkProblem({ problems: ["No camera spot is set for falcon-node."], posted: null })).toBe("");
   });
 

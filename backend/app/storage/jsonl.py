@@ -4,6 +4,7 @@
 # the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
 """SQLite observations and review audit with backward-compatible JSONL exports."""
 
+import bisect
 import fcntl
 import hashlib
 import json
@@ -11,9 +12,12 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import unicodedata
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -29,6 +33,13 @@ from app.storage.database import Database, database_for
 from app.storage.jobs import AnalysisCheckpoint, now
 from app.storage.lifecycle import lifecycle_lock
 from app.storage.observation_context import capture_time_sql, enrich_events, origin_sql, tables
+
+
+def is_mirror(path: Path) -> bool:
+    """An event mirror (<24 hex digits>.jsonl) or the review audit (reviews.jsonl)."""
+    stem = path.stem
+    return path.name == "reviews.jsonl" or (len(stem) == 24 and all(c in "0123456789abcdef" for c in stem))
+
 
 RODENT_LABEL = "Rat or mouse at night"  # app.services.rodents.LABEL (kept here: no import cycle)
 adapter: TypeAdapter[Event] = TypeAdapter(Event)  # type: ignore[arg-type]
@@ -71,7 +82,7 @@ GLIMPSE_SQL = (
 # one-frame visits were behind "Show hidden"). Lists, counts and the Species search never
 # hide it by a system rule; Discard and Not an animal stay as they were. Every other rule
 # already lets a reviewed record through (RESOLVED_SQL, SOUND_PROBABLE_SQL); the Hidden
-# status, "attached" rows and the 7-day clearing (retention.hidden_due) only ever look at
+# status, "attached" rows and the 7-day clearing (retention.untouched_due) only ever look at
 # unreviewed groups, so they do not change.
 KEPT_BY_HIM_SQL = "COALESCE(MAX(e.review_status IN ('correct','corrected','unknown')), 0)=1"
 # The glimpse rule as lists and counts apply it ("hide_glimpses"): never on a kept visit.
@@ -88,9 +99,9 @@ FINAL_NAME_SQL = (
     "ELSE COALESCE(json_extract(e.payload,'$.common_name'),'') || ' ' || "
     "COALESCE(json_extract(e.payload,'$.scientific_name'),'') END)"
 )
-# Hidden records never reviewed are cleared this many days after capture (since 24 Nov
-# 2026); retention does it, Review shows what is due.
-HIDDEN_CLEAR_DAYS = 7
+# Records never reviewed, shown or hidden, are cleared this many days after capture (since
+# 12 Dec 2026; hidden ones since 24 Nov); retention does it.
+UNTOUCHED_CLEAR_DAYS = 7
 # "Unidentified only" (since 24 Nov 2026, as the model misses many): unreviewed pictures with no
 # species yet, hidden or not, so they can be named by hand. A visit goes by its counted name;
 # an old record without a visit by its own classification. Night insects and rats stay out.
@@ -119,7 +130,8 @@ SOUND_PROBABLE_SQL = (
 )
 # THE hidden rule for one visit or bout (GROUP BY ENCOUNTER_KEY_SQL): no record passes the
 # default filter, or a glimpse, or a Probable or unidentified sound bout. Review's Hidden
-# status, "Show hidden (N)" and the 7-day clearing (services/retention.py) all use it.
+# status, "Show hidden (N)" and the hourly removal of uncertain sound (services/retention.py)
+# use it; the 7-day clearing takes every untouched group, hidden or not.
 HIDDEN_GROUP_SQL = f"(MAX({RESOLVED_SQL})=0 OR ({GLIMPSE_SQL}) OR ({SOUND_PROBABLE_SQL}))"
 # THE stay (since 24 Nov 2026, one card per stay): the animals of one footage. Only a picture
 # visit FALCON shows in front (a visit row with no hidden kind) ties video recordings into
@@ -221,6 +233,63 @@ STATUS_GROUPS = {
     "confirmed": ("correct", "corrected"),
     "discarded": ("discarded", "false_positive"),
 }
+
+
+Period = Literal["24h", "7d", "30d"]
+RELATIVE_HOURS: dict[str, int] = {"24h": 24, "7d": 168, "30d": 720}
+# The decisive pass of a basis is kept this long at most, and for this many bases.
+BASIS_SECONDS = 30.0
+BASIS_KEEP = 6
+# Seen and heard: a call of the same name within this margin of the picture visit's span.
+SEEN_HEARD_MS = 5000
+# Review statuses evaluated on each visit's decisive row (the Summary's own predicates):
+# "counted" is the Summary's "Verified + unreviewed"; "confirmed" its "Verified only".
+DECISIVE_STATUSES = {"counted": "candidates", "confirmed": "verified"}
+
+
+@dataclass(frozen=True)
+class Visit:
+    """A visit's decisive row: the latest human review, else the latest machine record."""
+    key: str
+    modality: str
+    source_id: str
+    job_id: str
+    status: str
+    kind: str
+    scientific: str | None
+    common: str | None
+    reviewed: bool
+    records: int
+    first_at: str | None
+    last_at: str | None
+    broad_group: str
+
+
+@dataclass(eq=False)
+class Basis:
+    visits: list[Visit]
+    captured_from: datetime | None
+    captured_to: datetime | None
+    source_id: str | None
+    scope: Literal["live", "all"]
+    include_discarded: bool
+    marker: tuple[Any, ...]
+    made: float
+    seen_and_heard: set[str] | None = None
+    guard: threading.Lock = field(default_factory=threading.Lock)
+
+
+def counts_in(visit: Visit, policy: str) -> bool:
+    """Whether the Summary's Count choice counts this visit (Review uses the same test).
+
+    verified: confirmed or corrected; candidates (Verified + unreviewed): everything but
+    rejected detections and unreviewed people or vehicles; everything: all of it.
+    """
+    if policy == "verified":
+        return visit.status in ("correct", "corrected")
+    if policy == "candidates":
+        return not (visit.status == "false_positive" or (visit.kind == "not_animal" and not visit.reviewed))
+    return True
 
 
 def status_condition(
@@ -351,6 +420,10 @@ class EventStore:
         self.directory = directory
         self.lock = threading.RLock()
         self.database = database or database_for(directory)
+        # Decisive passes, in this process only (decisive_basis).
+        self._bases: OrderedDict[tuple[Any, ...], Basis] = OrderedDict()
+        self._basis_locks: dict[tuple[Any, ...], threading.Lock] = {}
+        self._basis_guard = threading.Lock()
         with lifecycle_lock(self.database.path.parent):
             self._migrate()
 
@@ -375,8 +448,12 @@ class EventStore:
     def _migrate(self) -> None:
         # SQLite is the authority. A damaged compatibility mirror must never stop
         # the field application from starting: its import is rolled back, the file
-        # is left untouched, and other mirrors are still checked.
+        # is left untouched, and other mirrors are still checked. Only the mirrors are
+        # read: one per source (24 hex digits) and the review audit; the other logs in
+        # the folder (retention, sound windows, camera damage, IR filter) are not events.
         for path in sorted(self.directory.glob("*.jsonl")):
+            if not is_mirror(path):
+                continue
             try:
                 self._import_mirror(path)
             except (OSError, ValueError, sqlite3.Error):
@@ -719,9 +796,17 @@ class EventStore:
         limit: int = 50, offset: int = 0, resolved_only: bool = False,
         order: Literal["latest", "first_seen"] = "latest", hide_glimpses: bool = False,
         tiers: AnalysisSettings | None = None, unidentified: bool = False, hidden_only: bool = False,
-        group: Literal["visit", "stay"] = "visit",
+        group: Literal["visit", "stay"] = "visit", species: str | None = None,
+        period: Period | None = None,
     ) -> dict[str, Any]:
         """One row per animal visit: a visual track, or a single sound detection.
+
+        With species, review_status "counted" or modality "seen_and_heard", the visits come
+        from the decisive pass the Summary counts with (decisive_basis): species is the exact
+        scientific name of each visit's decisive identity; "counted" and (then) "confirmed"
+        test the decisive row with the Summary's own predicates (counts_in); Seen and heard
+        keeps picture visits during which the same name was heard. Without them nothing
+        here changes.
 
         Frame-level records of the same track are grouped, so a reviewer decides once
         per encounter instead of once per analyzed frame. `order` sorts by the latest
@@ -746,13 +831,45 @@ class EventStore:
             resolved_only = hide_glimpses = unidentified = False
         if unidentified:
             resolved_only = False
+        both = modality == "seen_and_heard"
+        if both:
+            modality = "visual"
+        decisive = bool(species) or both or review_status == "counted"
+        only: set[str] | None = None
+        keep_not_animal = False
+        if decisive:
+            policy = DECISIVE_STATUSES.get(review_status or "")
+            basis = self.decisive_basis(
+                source_id=source_id, scope=scope, period=period, captured_from=captured_from,
+                captured_to=captured_to, include_discarded=policy is None and (
+                    review_status == "discarded" or (not review_status and include_discarded)),
+            )
+            # The list reads the very records the pass read: same range, same records.
+            captured_from, captured_to = basis.captured_from, basis.captured_to
+            picked = basis.visits
+            if species:
+                picked = [v for v in picked if v.scientific == species]
+            if policy:
+                picked = [v for v in picked if counts_in(v, policy)]
+                review_status, keep_not_animal = None, True
+            only = {v.key for v in picked}
+            if both:
+                only &= self.seen_and_heard(basis)
+        elif period is not None:
+            captured_from, captured_to = datetime.now(UTC) - timedelta(hours=RELATIVE_HOURS[period]), None
         with self.database.connection() as connection:
             available = tables(connection)
             conditions, parameters = self._filters(
                 connection, source_id=source_id, scope=scope, review_status=review_status, modality=modality,
                 captured_from=captured_from, captured_to=captured_to, min_score=min_score,
                 include_discarded=include_discarded, q=q, resolved_only=resolved_only,
+                keep_not_animal=keep_not_animal,
             )
+            if only is not None:
+                connection.execute("CREATE TEMP TABLE IF NOT EXISTS falcon_keys(key TEXT PRIMARY KEY)")
+                connection.execute("DELETE FROM falcon_keys")
+                connection.executemany("INSERT INTO falcon_keys VALUES (?)", [(k,) for k in only])
+                conditions.append(f"{ENCOUNTER_KEY_SQL} IN (SELECT key FROM falcon_keys)")
             if unidentified:
                 conditions.append(UNIDENTIFIED_SQL)
             where = " WHERE " + " AND ".join(conditions) if conditions else ""
@@ -1011,11 +1128,115 @@ class EventStore:
             return "animal", None, None, "machine"
         return "animal", row["predicted_scientific"], row["predicted_common"], "machine"
 
+    def _marker(self, connection: sqlite3.Connection) -> tuple[Any, ...]:
+        """Changes with every new or removed record and every verdict (an Undo is one too)."""
+        row = connection.execute(
+            "SELECT (SELECT MAX(rowid) FROM observations), (SELECT COUNT(*) FROM observations), "
+            "(SELECT MAX(rowid) FROM review_audit), (SELECT COUNT(*) FROM review_audit)"
+        ).fetchone()
+        return tuple(row)
+
+    def decisive_basis(
+        self, *, source_id: str | None = None, scope: Literal["live", "all"] = "live",
+        period: Period | None = None, captured_from: datetime | None = None,
+        captured_to: datetime | None = None, include_discarded: bool = False,
+    ) -> Basis:
+        """The decisive row of every visit in a basis (time range, scope, session).
+
+        Summary counts from it and Review's species, Verified + unreviewed and Seen and heard
+        filters list from it, so a number and the list behind it come from one pass. Kept in
+        this process only, for a handful of bases, until a record or verdict changes or
+        BASIS_SECONDS pass. A relative range is keyed by its name, so the requests of one
+        page share the pass while its edge moves.
+        """
+        if period is not None:
+            captured_from, captured_to = datetime.now(UTC) - timedelta(hours=RELATIVE_HOURS[period]), None
+        key = (source_id, scope, period or (captured_from and captured_from.isoformat()),
+               None if period else (captured_to and captured_to.isoformat()), include_discarded)
+        with self._basis_guard:
+            lock = self._basis_locks.setdefault(key, threading.Lock())
+        with lock:  # the requests of one filter change wait for one pass, not one each
+            with self.database.connection() as connection:
+                marker = self._marker(connection)
+                with self._basis_guard:
+                    cached = self._bases.get(key)
+                    if cached and cached.marker == marker and time.monotonic() - cached.made < BASIS_SECONDS:
+                        self._bases.move_to_end(key)
+                        return cached
+                conditions, parameters = self._filters(
+                    connection, source_id=source_id, scope=scope, review_status=None, modality=None,
+                    captured_from=captured_from, captured_to=captured_to, min_score=None,
+                    include_discarded=include_discarded, q=None, keep_not_animal=not include_discarded,
+                )
+                where = " WHERE " + " AND ".join(conditions) if conditions else ""
+                visits = []
+                for row in self._decisive_rows(connection, where, parameters):
+                    kind, scientific, common, method = self._identity(row)
+                    visits.append(Visit(
+                        key=row["encounter_id"], modality=row["modality"], source_id=row["source_id"],
+                        job_id=row["job_id"], status=row["review_status"], kind=kind, scientific=scientific,
+                        common=common, reviewed=method == "human", records=int(row["records"]),
+                        first_at=row["first_at"], last_at=row["last_at"], broad_group=row["broad_group"],
+                    ))
+            basis = Basis(visits=visits, captured_from=captured_from, captured_to=captured_to,
+                          source_id=source_id, scope=scope, include_discarded=include_discarded,
+                          marker=marker, made=time.monotonic())
+            with self._basis_guard:
+                self._bases[key] = basis
+                while len(self._bases) > BASIS_KEEP:
+                    old, _ = self._bases.popitem(last=False)
+                    self._basis_locks.pop(old, None)
+            return basis
+
+    def seen_and_heard(self, basis: Basis) -> set[str]:
+        """Picture visits during which the same final name was heard (span ±5 s, same session)."""
+        with basis.guard:
+            if basis.seen_and_heard is not None:
+                return basis.seen_and_heard
+            named = {v.key: v for v in basis.visits if v.scientific and v.kind == "animal"}
+            with self.database.connection() as connection:
+                conditions, parameters = self._filters(
+                    connection, source_id=basis.source_id, scope=basis.scope, review_status=None, modality=None,
+                    captured_from=basis.captured_from, captured_to=basis.captured_to, min_score=None,
+                    include_discarded=basis.include_discarded, q=None, keep_not_animal=not basis.include_discarded,
+                )
+                where = " WHERE " + " AND ".join(conditions) if conditions else ""
+                spans = {row[0]: (row[1], row[2]) for row in connection.execute(
+                    f"SELECT {ENCOUNTER_KEY_SQL} AS k, MIN(e.timestamp_ms), MAX(CASE WHEN e.modality='audio' "
+                    "THEN COALESCE(json_extract(e.payload,'$.end_ms'), e.timestamp_ms) "
+                    "ELSE e.timestamp_ms + COALESCE(json_extract(e.payload,'$.duration_ms'), 0) END) "
+                    f"FROM observations e{where} GROUP BY k", parameters)}
+            heard: dict[tuple[str, str, str], list[tuple[int, int]]] = {}
+            for v in named.values():
+                if v.modality == "audio" and v.key in spans:
+                    heard.setdefault((v.source_id, v.job_id, v.scientific or ""), []).append(spans[v.key])
+            longest = {group: max(end - start for start, end in calls) for group, calls in heard.items()}
+            for calls in heard.values():
+                calls.sort()
+            found: set[str] = set()
+            for v in named.values():
+                if v.modality != "visual" or v.key not in spans:
+                    continue
+                group = (v.source_id, v.job_id, v.scientific or "")
+                same = heard.get(group)
+                if not same:
+                    continue
+                first, last = spans[v.key]
+                index = bisect.bisect_left(same, (first - SEEN_HEARD_MS - longest[group], -1))
+                for start, end in same[index:]:
+                    if start > last + SEEN_HEARD_MS:
+                        break
+                    if end >= first - SEEN_HEARD_MS:
+                        found.add(v.key)
+                        break
+            basis.seen_and_heard = found
+            return found
+
     def summary(
         self, *, source_id: str | None = None, scope: Literal["live", "all"] = "live",
         captured_from: datetime | None = None, captured_to: datetime | None = None,
         review: Literal["verified", "candidates", "everything"] = "candidates",
-        names: dict[str, str | None] | None = None,
+        names: dict[str, str | None] | None = None, period: Period | None = None,
     ) -> dict[str, Any]:
         """Counts for researchers: visits per species and per group in a period.
 
@@ -1026,43 +1247,33 @@ class EventStore:
         rejected detections and unreviewed people or vehicles; "everything" counts
         those too, as "not an animal".
         """
-        with self.database.connection() as connection:
-            conditions, parameters = self._filters(
-                connection, source_id=source_id, scope=scope, review_status=None, modality=None,
-                captured_from=captured_from, captured_to=captured_to, min_score=None,
-                include_discarded=False, q=None, keep_not_animal=True,
-            )
-            where = " WHERE " + " AND ".join(conditions) if conditions else ""
-            rows = self._decisive_rows(connection, where, parameters)
+        basis = self.decisive_basis(source_id=source_id, scope=scope, period=period,
+                                    captured_from=captured_from, captured_to=captured_to)
         species: dict[str, dict[str, Any]] = {}
         groups: dict[str, int] = {}
         totals = {"visits": 0, "records": 0, "visual": 0, "audio": 0, "identified": 0,
                   "unresolved": 0, "reviewed": 0, "machine": 0, "not_animal": 0}
-        for row in rows:
-            kind, scientific, common, method = self._identity(row)
-            reviewed = method == "human"
-            status = row["review_status"]
-            if review == "verified" and status not in {"correct", "corrected"}:
-                continue
-            if review == "candidates" and (status == "false_positive" or (kind == "not_animal" and not reviewed)):
+        for visit in basis.visits:
+            kind, scientific, common, reviewed = visit.kind, visit.scientific, visit.common, visit.reviewed
+            if not counts_in(visit, review):
                 continue
             totals["visits"] += 1
-            totals["records"] += int(row["records"])
-            totals[row["modality"]] += 1
+            totals["records"] += visit.records
+            totals[visit.modality] += 1
             totals["reviewed" if reviewed else "machine"] += 1
             if kind == "not_animal":
                 totals["not_animal"] += 1
                 continue
             if not scientific:
                 totals["unresolved"] += 1
-                label = row["broad_group"] or "organism"
-                if row["review_status"] == "unknown":
+                label = visit.broad_group or "organism"
+                if visit.status == "unknown":
                     label = "unknown (reviewed)"
                 groups[label] = groups.get(label, 0) + 1
                 continue
             totals["identified"] += 1
-            if row["modality"] == "visual":
-                group = row["broad_group"] or "organism"
+            if visit.modality == "visual":
+                group = visit.broad_group or "organism"
                 groups[group] = groups.get(group, 0) + 1
             else:
                 groups["Aves"] = groups.get("Aves", 0) + 1
@@ -1074,10 +1285,10 @@ class EventStore:
             })
             entry["visits"] += 1
             entry["reviewed" if reviewed else "machine"] += 1
-            entry[row["modality"]] += 1
+            entry[visit.modality] += 1
             if not entry["common_name"] and common:
                 entry["common_name"] = common
-            first, last = row["first_at"], row["last_at"]
+            first, last = visit.first_at, visit.last_at
             if first and (entry["first_seen"] is None or first < entry["first_seen"]):
                 entry["first_seen"] = first
             if last and (entry["last_seen"] is None or last > entry["last_seen"]):

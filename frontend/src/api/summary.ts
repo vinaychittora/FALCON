@@ -64,6 +64,8 @@ export interface SummaryFilters {
   source_id?: string;
   captured_from?: string | null;
   captured_to?: string | null;
+  /** A relative range by name (24h, 7d, 30d), in place of captured_from. */
+  period?: "24h" | "7d" | "30d";
   review?: ReviewPolicy;
 }
 
@@ -95,6 +97,7 @@ function params(filters: SummaryFilters): string {
     ["source_id", filters.source_id],
     ["captured_from", filters.captured_from],
     ["captured_to", filters.captured_to],
+    ["period", filters.period],
     ["review", filters.review],
   ];
   for (const [key, value] of optional) if (value) query.set(key, value);

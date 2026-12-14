@@ -163,16 +163,96 @@ class LongRecording:
         self.on_done(self, RecordingResult(self.path, start, last_end or start, frames, error))
 
     def _masked(self, frame: Any, t: float) -> Any:
-        import numpy as np
+        return masked_frame(frame, t, self.greyscale, self.people)
 
-        from app.inference.privacy import redact_yuv420
 
-        planes = np.ascontiguousarray(frame.to_ndarray())
-        if self.greyscale:
-            planes.reshape(-1)[frame.width * frame.height:] = 128
-        boxes = [box for moment, group in list(self.people) if abs(moment - t) <= 1.5 for box in group]
-        if boxes:
-            redact_yuv420(planes, frame.width, frame.height, boxes)
-        masked = av.VideoFrame.from_ndarray(planes, format="yuv420p")
-        masked.time_base = frame.time_base
-        return masked
+# Codecs whose packets are stored as the camera sent them, with the MP4 sample entry
+# browsers and phones expect (hvc1, not hev1, for Safari).
+COPY_TAGS = {"h264": "avc1", "hevc": "hvc1"}
+
+
+def can_copy(codec: str, crop: tuple[float, float], greyscale: bool, mask_people: bool) -> bool:
+    """Packets can be stored as received only when no frame has to be changed."""
+    return codec in COPY_TAGS and not any(crop) and not greyscale and not mask_people
+
+
+@dataclass
+class CopyRecording(LongRecording):
+    """The camera's own packets into a fragmented MP4, no decoding, no encoding.
+
+    Starts at the first key frame fed (the recorder feeds from the key frame at or
+    before the stay's lead), ends with the first packet at or after end_s in decode
+    order. Same holding back as LongRecording so the end can still be set late.
+    """
+
+    # A stream holding a copy of the camera stream's codec parameters (made while the
+    # camera's stream was open, see evidence_recorder.start_generation). add_stream
+    # would open an encoder whose own parameter sets end up in the file and do not
+    # match the camera's packets (10 Dec 2026: such files decoded 0 frames).
+    template: Any = None
+    # Nothing to mask in copied packets: the evidence service sees no list to fill.
+    people: Any = None
+
+    def _run(self) -> None:
+        frames, first, last_end = 0, None, None
+        error = None
+        try:
+            with av.open(str(self.path), mode="w", format="mp4", options={
+                "movflags": "frag_keyframe+empty_moov+default_base_moof",
+            }) as output:
+                stream: Any = output.add_stream_from_template(self.template)
+                stream.time_base = TIME_BASE
+                # The sample entry tag (hvc1 for H.265) is set when the sound is added
+                # (stays.mux_sound / faststart): set here it broke decoding.
+                origin: float | None = None
+                previous_dts = -1
+                done = False
+                while not done:
+                    packets, finishing = self._take()
+                    for saved in packets:
+                        decode_t = saved.time
+                        shown_t = float((saved.pts if saved.pts is not None else saved.dts or 0) * saved.time_base)
+                        if origin is None:
+                            if not getattr(saved, "keyframe", False):
+                                continue  # nothing before the first key frame is decodable
+                            origin, first = decode_t, shown_t
+                        if self.end_s is not None and decode_t >= self.end_s:
+                            done = True
+                            break
+                        dts = round((decode_t - origin) / float(TIME_BASE))
+                        if dts <= previous_dts:
+                            dts = previous_dts + 1
+                        previous_dts = dts
+                        packet = av.Packet(saved.data)
+                        packet.stream = stream
+                        packet.time_base = TIME_BASE
+                        packet.dts = dts
+                        packet.pts = max(dts, round((shown_t - origin) / float(TIME_BASE)))
+                        packet.duration = round(float(saved.duration * saved.time_base) / float(TIME_BASE)) \
+                            if saved.duration else round(1 / float(self.rate) / float(TIME_BASE))
+                        packet.is_keyframe = bool(getattr(saved, "keyframe", False))
+                        output.mux(packet)
+                        frames += 1
+                        last_end = max(last_end or shown_t, shown_t + float(packet.duration * TIME_BASE))
+                    if finishing:
+                        done = True
+        except Exception as exc:  # noqa: BLE001 - reported with the result
+            error = f"{type(exc).__name__}: {exc}"[:200]
+        start = first if first is not None else self.start_s
+        self.on_done(self, RecordingResult(self.path, start, last_end or start, frames, error))
+
+
+def masked_frame(frame: Any, t: float, greyscale: bool, people: Any) -> Any:
+    import numpy as np
+
+    from app.inference.privacy import redact_yuv420
+
+    planes = np.ascontiguousarray(frame.to_ndarray())
+    if greyscale:
+        planes.reshape(-1)[frame.width * frame.height:] = 128
+    boxes = [box for moment, group in list(people) if abs(moment - t) <= 1.5 for box in group]
+    if boxes:
+        redact_yuv420(planes, frame.width, frame.height, boxes)
+    masked = av.VideoFrame.from_ndarray(planes, format="yuv420p")
+    masked.time_base = frame.time_base
+    return masked

@@ -32,14 +32,19 @@ def summary(
     scope: Literal["live", "all"] = "live",
     captured_from: AwareDatetime | None = None,
     captured_to: AwareDatetime | None = None,
+    period: Literal["24h", "7d", "30d"] | None = None,
     review: Literal["verified", "candidates", "everything"] = "candidates",
 ) -> dict[str, Any]:
-    """Visits per species and per group. A visit is not an individual count."""
+    """Visits per species and per group. A visit is not an individual count.
+
+    period (24h, 7d or 30d) counts back from now in place of captured_from, and shares its
+    counting pass with Review lists opened from these numbers.
+    """
     if captured_from and captured_to and captured_from > captured_to:
         raise HTTPException(422, "The time window must start before it ends")
     result = request.app.state.events.summary(
         source_id=source_id, scope=scope, captured_from=captured_from, captured_to=captured_to,
-        review=review, names=_common_names(request),
+        review=review, names=_common_names(request), period=period,
     )
     result["note"] = (
         "A visit is one tracked animal or one sound detection. The same individual can make "

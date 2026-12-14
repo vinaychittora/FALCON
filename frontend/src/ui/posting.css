@@ -632,6 +632,16 @@
   font-size: 13px;
   color: var(--muted);
 }
+/* The speech line takes the height of the longer of its two wordings (Voices on / off). */
+.speech-line {
+  display: inline-grid;
+}
+.speech-line > span {
+  grid-area: 1 / 1;
+}
+.speech-line-other {
+  visibility: hidden;
+}
 /* the picker's own buttons get 44 px targets */
 .frame-picker .posting-actions button {
   min-height: 44px;
@@ -656,6 +666,12 @@
 .posting-preview .sound-trim-handle {
   min-height: 44px;
 }
+/* The player keeps its place and height while it loads or a new version is prepared. */
+.posting-preview .sound-trim-player {
+  display: block;
+  width: 100%;
+  height: 54px;
+}
 
 .pp-mark-outside {
   background: var(--warning-surface);
@@ -668,4 +684,301 @@
   font-size: 14px;
   font-weight: 600;
   color: var(--warning);
+}
+
+/* Improved sound (13 Dec 2026): Original | Improved at the player, four sliders for
+   Improved. Phone first: label left, slider right, one help line under each. */
+.sound-version {
+  display: grid;
+  gap: 10px;
+}
+.sv-switch {
+  justify-self: start;
+}
+.posting-preview .sv-switch button {
+  min-height: 44px;
+  padding: 6px 18px;
+  font-size: 14px;
+}
+.sv-sliders {
+  display: grid;
+  gap: 4px 24px;
+}
+.sv-row {
+  display: grid;
+  grid-template-columns: 6.25rem minmax(0, 1fr);
+  align-items: center;
+  /* A taller neighbour in the same line must not spread this row's lines apart. */
+  align-content: start;
+  column-gap: 12px;
+}
+.sv-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.sv-help {
+  grid-column: 2;
+  margin-top: -6px;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+.sv-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 44px;
+  margin: 0;
+  background: transparent;
+}
+.sv-range:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.sv-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent-fill) var(--v, 0%), var(--line) var(--v, 0%));
+}
+.sv-range::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--accent-fill) var(--v, 0%), var(--line) var(--v, 0%));
+}
+.sv-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border-radius: 50%;
+  border: 2px solid var(--surface, #fff);
+  background: var(--accent-fill);
+  cursor: pointer;
+}
+.sv-range::-moz-range-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--surface, #fff);
+  background: var(--accent-fill);
+  cursor: pointer;
+}
+/* Pitch range: one track, two handles. */
+/* The box reaches 12 px out on each side so the 44 px handles travel exactly as far as the
+ * other sliders' 20 px dots; the visible track is inset by the same 12 px. */
+.sv-pitch {
+  position: relative;
+  height: 44px;
+  margin: 0 -12px;
+}
+.sv-pitch .sv-track,
+.sv-pitch .sv-fill {
+  position: absolute;
+  top: 20px;
+  height: 4px;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.sv-pitch .sv-track {
+  left: 12px;
+  right: 12px;
+  background: var(--line);
+}
+.sv-pitch .sv-fill {
+  background: var(--accent-fill);
+}
+.sv-pitch .sv-handle {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.sv-pitch .sv-handle::-webkit-slider-runnable-track {
+  background: transparent;
+}
+.sv-pitch .sv-handle::-moz-range-track {
+  background: transparent;
+}
+/* Each pitch handle has a 44 px touch area; the visible dot stays 20 px. */
+.sv-pitch .sv-handle::-webkit-slider-thumb {
+  pointer-events: auto;
+  width: 44px;
+  height: 44px;
+  margin-top: -20px;
+  border: 0;
+  background: radial-gradient(circle, var(--accent-fill) 0 8px, var(--surface, #fff) 8px 10px, transparent 10.5px);
+}
+.sv-pitch .sv-handle::-moz-range-thumb {
+  pointer-events: auto;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: radial-gradient(circle, var(--accent-fill) 0 8px, var(--surface, #fff) 8px 10px, transparent 10.5px);
+}
+.sv-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+.posting-preview .sv-reset {
+  min-height: 44px;
+}
+/* Picture sliders that start in the middle: a small mark there, and the coloured part
+ * runs from the middle to the dot. */
+.sv-middle {
+  position: relative;
+  display: block;
+  min-width: 0;
+}
+.sv-middle::before {
+  content: "";
+  position: absolute;
+  left: calc(50% - 1px);
+  top: 14px;
+  width: 2px;
+  height: 16px;
+  border-radius: 1px;
+  background: var(--muted);
+  pointer-events: none;
+}
+.sv-middle .sv-range {
+  position: relative;
+  display: block;
+}
+.sv-centred::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--line) var(--a, 50%), var(--accent-fill) var(--a, 50%),
+    var(--accent-fill) var(--b, 50%), var(--line) var(--b, 50%));
+}
+.sv-centred::-moz-range-track {
+  background: linear-gradient(to right, var(--line) var(--a, 50%), var(--accent-fill) var(--a, 50%),
+    var(--accent-fill) var(--b, 50%), var(--line) var(--b, 50%));
+}
+/* The label cell of a sound slider; Voices carries its on/off switch there, right aligned,
+ * inside the slider's 44 px line so the row is as tall with the switch on or off. */
+/* The Voices switch: in the label column under the word, its track's left edge on the
+   labels' left edge and its middle level with the help line. It lies over the row (the
+   44 px touch area reaches a little below it), so the row keeps its height, on or off. */
+.sv-has-toggle {
+  position: relative;
+}
+.sv-toggle {
+  position: absolute;
+  left: 0;
+  /* the help line's middle: 12.5 px x 1.35 / 2 above the row's foot */
+  bottom: calc(12.5px * 1.35 / 2 - 22px);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  box-sizing: border-box;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.sound-version .sv-toggle input[type="checkbox"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.sv-toggle-track {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 34px;
+  min-width: 34px;
+  height: 20px;
+  border-radius: 10px;
+  background: var(--line);
+  transition: background 0.15s;
+  pointer-events: none;
+}
+.sv-toggle-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ink);
+  transition: transform 0.15s;
+}
+.sound-version .sv-toggle input:checked + .sv-toggle-track {
+  background: var(--accent-fill);
+}
+.sound-version .sv-toggle input:checked + .sv-toggle-track::after {
+  transform: translateX(14px);
+}
+.sound-version .sv-toggle input:focus-visible + .sv-toggle-track {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sv-toggle-track,
+  .sv-toggle-track::after {
+    transition: none;
+  }
+}
+/* Voices off: the slider keeps its position, dimmed, and cannot be moved. */
+.sv-off .sv-range {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.sv-off .sv-range::-webkit-slider-thumb {
+  cursor: not-allowed;
+}
+/* What the pitch range cuts, dimmed on the sound picture. */
+.sound-trim-cut {
+  position: absolute;
+  left: 0;
+  right: 0;
+  background: rgb(0 0 0 / 62%);
+  pointer-events: none;
+}
+/* Wide screens: two sliders a row, Reset under them on the right. */
+@media (min-width: 1200px) {
+  .sv-sliders {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .sv-foot {
+    grid-column: 1 / -1;
+  }
+}
+
+/* A visit posted before (13 Dec 2026): what iNaturalist says about that observation, and
+   Check again. The button keeps its place while asking, so nothing moves on the answer. */
+.pp-earlier {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.pp-earlier-line {
+  display: grid;
+  flex: 0 1 auto;
+  margin: 0;
+  line-height: 1.45;
+  min-height: 2.9em;
+}
+.pp-earlier-line > span {
+  grid-area: 1 / 1;
+}
+.pp-earlier-widest {
+  visibility: hidden;
+}
+.pp-earlier-again,
+.posting-page .pp-open-posted {
+  min-height: 44px;
+}
+.posting-page .posting-done li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 12px;
 }

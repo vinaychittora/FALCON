@@ -34,6 +34,10 @@ repository
                                          REST API on 127.0.0.1:8000 ─► web interface · Camtrap DP export
 ```
 
+An IP camera on the network can stand in for the node's camera: the inference node reads
+its RTSP or RTSPS stream directly, and the node's microphone (the audio HAT or a USB
+microphone) still gives the sound.
+
 Every connection starts at the inference node, so the node never needs to reach the
 inference computer. That keeps FALCON's own server bound to loopback, works when the
 inference computer is behind WSL or a firewall, and lets the inference node set the
@@ -102,6 +106,19 @@ track in one session, or one sound detection. Review decisions (`correct`, `corr
 an encounter in one SQLite transaction, with an audit row (previous and new decision) per
 record. Original model output is never changed. `discarded` hides records from the working
 archive and from exports.
+
+Retention (`services/retention.py`, rules of 12 Dec 2026) then removes rows, not only
+media. The hourly pass removes the recordings of `discarded` / `false_positive` records an
+hour after the newest verdict, and removes closed sound bouts that would only be hidden
+(`SOUND_PROBABLE_SQL`). The daily run at 22:00 UTC removes each rejected record whose hour
+has passed (`rodents.purge_records`: links, evidence without other links, terms, audit,
+then the visit row once empty), after writing a line per record to
+`data/logs/discarded-records.jsonl`. It then removes whole encounters with no verdict and
+no iNaturalist post 7 days after the later of capture and writing time
+(`rodents.purge_visits`). `correct` and `corrected` are never removed; `unknown` keeps its
+record, and its media goes after 60 days. Every removed record leaves a `purged_events`
+row with its reason. `python -m app.services.retention report` shows, read only, what is
+due.
 
 ### Weather association
 

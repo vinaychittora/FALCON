@@ -223,7 +223,8 @@ def test_lifecycle_lock_blocks_another_process_until_transition_finishes(tmp_pat
         "\nwith lifecycle_lock(root): Path(sys.argv[3]).write_text('acquired')\n"
     )
     with lifecycle_lock(tmp_path):
-        process = subprocess.Popen([sys.executable, "-c", script, str(tmp_path), str(ready), str(acquired)])
+        process = subprocess.Popen([sys.executable, "-c", script, str(tmp_path), str(ready), str(acquired)],
+                                   cwd=Path(__file__).parents[1])  # backend/, wherever pytest started
         deadline = time.monotonic() + 3
         while not ready.exists() and time.monotonic() < deadline:
             time.sleep(0.01)

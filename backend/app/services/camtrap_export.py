@@ -41,6 +41,7 @@ from app.services.evidence_export import (
     _csv_value,
     _observation_row,
 )
+from app.services.outgoing import detector_ready, has_sound, shared_copy
 from app.services.review_names import resolve_review_names
 from app.storage.evidence import EvidenceStore
 from app.storage.jsonl import SCORE_SQL, adapter
@@ -348,13 +349,20 @@ def _deployment(session: EvidenceSession, request: ExportRequest, fallback_end: 
     }
 
 
-def _media_record(record: EvidenceRecord, include_files: bool) -> dict[str, Any]:
+def _media_record(record: EvidenceRecord, include_files: bool, checked: bool = False) -> dict[str, Any]:
+    """checked: the speech detector is ready, so shared sound has its speech silenced."""
     suffix = ".mp4" if record.mime_type == "video/mp4" else ".wav"
     comments = []
     if record.status == "partial":
         comments.append("partial clip: the stream was interrupted during capture")
     if not include_files:
         comments.append("file not included in this export")
+    elif checked:
+        comments.append("detected human speech silenced in the sound; sha256 is of the original recording")
+    elif record.mime_type != "video/mp4":
+        comments.append("sound file not included: sound is not shared until it can be checked for voices")
+    else:
+        comments.append("video included without its sound track; sha256 is of the original recording")
     return {
         "mediaID": record.evidence_id,
         "deploymentID": record.session_id,
@@ -497,7 +505,8 @@ def build_camtrap_package(
 
             write("deployments.csv", _csv_lines(DEPLOYMENT_COLUMNS, deployments))
             write("media.csv", _csv_lines(
-                MEDIA_COLUMNS, (_media_record(record, request.include_media) for record in selection.media.values()),
+                MEDIA_COLUMNS, (_media_record(record, request.include_media, request.include_media and detector_ready())
+                              for record in selection.media.values()),
             ))
             write("observations.csv", _csv_lines(CAMTRAP_OBSERVATION_COLUMNS, (
                 observation_record(members, selection.links) for members in group_encounters(selection.events)
@@ -549,8 +558,22 @@ def build_camtrap_package(
                         continue
                     entry = ZipInfo(f"media/{record.evidence_id}{source.suffix.lower()}")
                     entry.compress_type = ZIP_STORED
-                    with source.open("rb") as handle, archive.open(entry, "w", force_zip64=True) as target:
-                        shutil.copyfileobj(handle, target, 1024 * 1024)
+                    # An export is made for publishing: detected speech is silenced
+                    # (outgoing.py); unchecked, videos go without sound and sound
+                    # records stay out.
+                    shared: Path | None = None
+                    try:
+                        if has_sound(source):
+                            shared = store.root / f".share-{record.evidence_id}{source.suffix.lower()}"
+                            shared_copy(source, shared)
+                        with (shared or source).open("rb") as handle, \
+                                archive.open(entry, "w", force_zip64=True) as target:
+                            shutil.copyfileobj(handle, target, 1024 * 1024)
+                    except (OSError, ValueError):
+                        continue  # a record that cannot be shared without sound is left out
+                    finally:
+                        if shared:
+                            shared.unlink(missing_ok=True)
             contributor: dict[str, Any] = {"title": request.contact_name.strip(), "role": "contact"}
             if request.contact_email:
                 contributor["email"] = request.contact_email

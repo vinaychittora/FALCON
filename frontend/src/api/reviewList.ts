@@ -116,6 +116,8 @@ export type FilterState = {
   /** Optional so older callers keep working; off when left out. */
   unidentified?: boolean;
   minScore: string;
+  /** The species chip (a Summary link): its name as shown. */
+  species?: string;
 };
 
 /** The caption under the filter row: the active filters in words. */
@@ -126,8 +128,11 @@ export function filterCaption(state: FilterState): { text: string; changed: bool
       ? "video only"
       : state.modality === "audio"
         ? "sound only"
-        : "video and sound",
+        : state.modality === "seen_and_heard"
+          ? "seen and heard"
+          : "video and sound",
   ];
+  if (state.species) parts.push(state.species);
   if (state.query.trim()) parts.push(`species “${state.query.trim()}”`);
   if (state.scope === "all") parts.push("field and media tests");
   if (state.source) parts.push(`session ${state.sourceLabel || state.source}`);
@@ -137,6 +142,7 @@ export function filterCaption(state: FilterState): { text: string; changed: bool
   const changed =
     state.period !== FILTER_DEFAULTS.period ||
     state.modality !== FILTER_DEFAULTS.modality ||
+    !!state.species ||
     !!state.query.trim() ||
     state.scope !== FILTER_DEFAULTS.scope ||
     !!state.source ||

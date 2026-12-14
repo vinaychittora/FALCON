@@ -10,7 +10,7 @@ import "./about.css";
 
 type View = "about" | "licence" | "terms";
 
-/** "About FALCON" (26 Nov, release 2.0): the credit, the copyright, the warranty notice, the
+/** "About FALCON": the credit, the copyright, the warranty notice, the
  * licence with its additional terms (the repository's own files, bundled at build time) and
  * the link to the source code. Opened from the credit line and from Help. */
 export default function AboutFalcon({ onClose }: { onClose: () => void }) {

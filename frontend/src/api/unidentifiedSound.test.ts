@@ -9,7 +9,7 @@ import {
   soundGuessLine,
   unidentifiedSound,
 } from "./certainty";
-import { canConfirm, encounterNames, withBoutConfidence, type Encounter } from "./encounters";
+import { encounterNames, withBoutConfidence, type Encounter } from "./encounters";
 import { feedMark, splitLiveFeed } from "./liveFeed";
 import { confirmAction, pickAction, recordIdentity } from "./recordView";
 import { BIRDNET_GUESS, speciesChoices } from "./speciesChoice";
@@ -70,7 +70,6 @@ describe("an unidentified sound (a bird not recorded in Rajasthan)", () => {
   });
 
   it("cannot be confirmed; Correct offers the guess first and stores a correction", () => {
-    expect(canConfirm(out.event)).toBe(false);
     expect(confirmAction(out.event, TAXA)).toBeNull();
     const choices = speciesChoices(out.event, TAXA, [{ scientific_name: HERON.scientific_name, visits: 3 }], "");
     expect(choices.groups[0].title).toBe(BIRDNET_GUESS);
@@ -93,7 +92,7 @@ describe("an unidentified sound (a bird not recorded in Rajasthan)", () => {
     for (const named of [bout(false), bout(undefined)]) {
       expect(leadingName(named.event)).toBe("Great Bittern");
       expect(certaintyOf(named.event)?.level).toBe("likely");
-      expect(canConfirm(named.event)).toBe(true);
+      expect(confirmAction(named.event, TAXA)).not.toBeNull();
       expect(soundGuessLine(named.event)).toBeNull();
     }
   });

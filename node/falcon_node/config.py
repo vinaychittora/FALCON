@@ -138,6 +138,8 @@ class NodeState:
             })
             self.camera = CameraSettings().updated(data.get("camera", {}), kind="any")
             self.microphone = MicrophoneSettings().updated(data.get("microphone", {}))
+            if "usb_gain_percent" in data:
+                self.microphone = self.microphone.updated({"usb_gain_percent": data["usb_gain_percent"]})
             self.picture = {
                 str(name): int(value) for name, value in data.get("picture", {}).items()
                 if isinstance(value, int) and not isinstance(value, bool)
@@ -151,9 +153,13 @@ class NodeState:
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
+            microphone = asdict(self.microphone)
+            # Beside "microphone", not inside it: a node of 1.0.0 (the way back) refuses
+            # unknown microphone keys and would then drop its saved settings.
+            usb_gain = microphone.pop("usb_gain_percent")
             return {
                 "stream_enabled": self.stream_enabled, "components": dict(self.components),
-                "camera": self.camera.public(), "microphone": asdict(self.microphone),
+                "camera": self.camera.public(), "microphone": microphone, "usb_gain_percent": usb_gain,
                 "picture": dict(self.picture), "extras_at_boot": dict(self.extras_at_boot),
             }
 

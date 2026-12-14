@@ -495,3 +495,15 @@ def test_live_first_positive_frame_persists_with_valid_source_key(
     live.update_review(events[0].event_id, Review(status="false_positive", notes="Fixture"))
     assert live._state.visual[0].review.status == "false_positive"
     assert live.stop(wait=True).status == "stopped"
+
+
+def test_live_knows_the_detection_area_from_the_first_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Before the camera answers and the models load, Live already opens on the area.
+    live = LiveService(runner(tmp_path))
+    monkeypatch.setattr(RTSPSource, "run", lambda self: self.cancel.wait(10))
+    area = AnalysisSettings(audio_enabled=False, roi=(0.11, 0.09, 0.82, 0.8))
+    state = live.start(LiveStart(url="rtsp://camera.test/stream1", config=area))
+    assert state.metrics["detection_area"] == "0.110,0.090,0.820,0.800"
+    assert live.stop(wait=True).status == "stopped"

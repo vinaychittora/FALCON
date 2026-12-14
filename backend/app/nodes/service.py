@@ -57,6 +57,10 @@ class NodeManager:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.observing: str | None = None
+        # Where each node's picture came from when its observation was last requested
+        # ("node" or "ip"). Changing the video source takes effect at the next start, so
+        # the running session is judged by what it was started with, not the setting now.
+        self._picture_source: dict[str, str] = {}
 
     # --- background polling ---
     def start(self) -> None:
@@ -107,10 +111,22 @@ class NodeManager:
             separate = bool((status.get("stream") or {}).get("audio_path"))
             self.client(self.observing).stream("restart_microphone" if separate else "restart")
 
-    def restart_observed_camera(self) -> None:
-        """Restart only the observed node's camera (picture self-heal)."""
-        if self.observing:
-            self.client(self.observing).stream("restart_camera")
+    def observed_picture_from_node(self) -> bool:
+        """True when the observed session's picture is the node's own camera, False when
+        it is the saved IP camera (or nothing is observed through a node)."""
+        node_id = self.observing
+        return node_id is not None and self._picture_source.get(node_id, "node") == "node"
+
+    def restart_observed_camera(self) -> bool:
+        """Restart only the observed node's camera (picture self-heal).
+
+        Never when the picture comes from the IP camera: restarting the node's camera
+        cannot mend that picture. Returns whether a restart was asked for."""
+        if not self.observed_picture_from_node():
+            return False
+        assert self.observing is not None
+        self.client(self.observing).stream("restart_camera")
+        return True
 
     def temperature(self) -> float | None:
         """The observed node's CPU temperature from its last status, for the night log."""
@@ -126,8 +142,8 @@ class NodeManager:
         """The night-picture mode FALCON applies for the observed node, if that node
         passes its webcam's frames through (it then leaves the night picture to FALCON)."""
         node_id = self.observing
-        if node_id is None:
-            return None
+        if node_id is None or not self.observed_picture_from_node():
+            return None  # an IP camera makes its own night picture
         with self._lock:
             status = self._snapshots.get(node_id, Snapshot()).status or {}
         night = (status.get("stream") or {}).get("night") or {}
@@ -279,6 +295,7 @@ class NodeManager:
             sound_request = node_request.model_copy(update={"url": SecretStr(sound_url)})
             node_request = node_request.model_copy(update={"audio_url": SecretStr(sound_request.connection_url())})
         if node.video_source != "ip":
+            self._picture_source[node_id] = "node"
             return node_request
         # The saved IP camera supplies the picture; this node still supplies the sound.
         profile = self.store.cameras.public()
@@ -287,8 +304,12 @@ class NodeManager:
         camera = self.store.cameras.resolve(LiveStart(
             name=node.name, url=SecretStr(profile.url),
             username=SecretStr(profile.username) if profile.username else None,
-            config=node_request.config, use_saved_credentials=True, save_profile=False,
+            # The detector looks at the camera's detection area (stored with the profile).
+            config=node_request.config.model_copy(
+                update={"roi": profile.area, "detector_size": profile.detector_size}),
+            use_saved_credentials=True, save_profile=False,
         ))
+        self._picture_source[node_id] = "ip"
         return camera.model_copy(update={"audio_url": SecretStr(sound_request.connection_url())})
 
     def forget(self, node_id: str) -> None:

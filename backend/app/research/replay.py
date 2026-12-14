@@ -23,6 +23,7 @@ visits; ``BaselineEngine`` is the rule set live before Phase 1.
 
     python -m app.research.replay prepare-cat     # once: per-crop scores of the cat
     python -m app.research.replay fa fb [--floor 0.5] [--engine baseline]
+    python -m app.research.replay rig2 --engine phase1 --floor 0.5   # 11-12 Dec, figures
 """
 
 from __future__ import annotations
@@ -191,6 +192,7 @@ class Phase1Engine:
         self.visits: dict[str, Visit] = {}
         self.hidden: dict[str, str | None] = {}
         self._dropped: list[Obs] = []
+        self.decisions: dict[str, tuple[str, str]] = {}  # event id -> (record / hit, visit id)
         self.clock = 0.0
         from app.inference.tiers import GroupIndex, TierCounter
 
@@ -202,6 +204,7 @@ class Phase1Engine:
             self._closed(closed)
         decision = self.engine.observe(f"{obs.job}:{obs.track}", obs.box, obs.t,
                                        obs.top if obs.classified else None, obs.light)
+        self.decisions[obs.event_id] = (decision.action, decision.visit_id)
         self.clock = obs.t
         if decision.action == "hit":
             self._dropped.append(obs)
@@ -300,8 +303,8 @@ def box_log(day: str, folder: Path = DATA / "diagnostics" / "evidence") -> list[
         return out
     for line in path.read_text().splitlines():
         r = json.loads(line)
-        if not r.get("at"):
-            continue
+        if not r.get("at") or "box" not in r:
+            continue  # HOURLY / PAUSE / RESUME marker lines carry no box
         b = r["box"]
         box = (b["x"], b["y"], b["x"] + b["w"], b["y"] + b["h"])
         job, _, track = r["visit"].partition(":")
@@ -542,6 +545,29 @@ def fb_checks(engine: Engine, visits: list[Visit], stream: list[Obs]) -> list[tu
     ]
 
 
+RIG2_DAYS = ("2026-12-11", "2026-12-12")  # the bush at dusk and dawn (12 Dec, spots 10 and 12)
+
+
+def rig2_stream() -> list[Obs]:
+    """Every box the visit rules saw on 11 and 12 Dec (the per-crop box log)."""
+    return sorted((o for day in RIG2_DAYS for o in box_log(day)), key=lambda o: o.t)
+
+
+def rig2_checks(engine: Engine, visits: list[Visit], stream: list[Obs]) -> list[tuple[str, bool, str]]:
+    """Figures only: what the rules make of the two nights of the new rig."""
+    shown = [v for v in visits if v.visible]
+    named = [v for v in shown if v.name and v.tier in {"probable", "likely"}]
+    hidden = Counter(str(v.hidden) for v in visits if not v.visible)
+    doors = Counter(str(v.promoted_by) for v in shown)
+    return [
+        check("spot hits (counted, not recorded)", True, f"{len(engine.dropped())} boxes"),
+        check("visits", True, f"{len(visits)} in all, {len(shown)} shown, {len(named)} shown with a name"),
+        check("shown by door", True, ", ".join(f"{k} {n}" for k, n in sorted(doors.items())) or "none"),
+        check("hidden by reason", True, ", ".join(f"{k} {n}" for k, n in sorted(hidden.items())) or "none"),
+        check("spots", True, f"{len(engine.spots())}"),
+    ]
+
+
 ENGINES: dict[str, Callable[[AnalysisSettings], Engine]] = {"baseline": BaselineEngine, "phase1": Phase1Engine}
 
 
@@ -560,6 +586,9 @@ def replay(case: str, engine_name: str = "baseline", floor: float = 0.75, **chan
         stream = with_cat_crops(records(FB))
         label_fb(stream)
         checks = fb_checks
+    elif case == "rig2":
+        stream = rig2_stream()
+        checks = rig2_checks
     else:
         raise ValueError(case)
     engine = ENGINES[engine_name](config)
@@ -569,7 +598,7 @@ def replay(case: str, engine_name: str = "baseline", floor: float = 0.75, **chan
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("cases", nargs="+", choices=["fa", "fb", "prepare-cat"])
+    parser.add_argument("cases", nargs="+", choices=["fa", "fb", "rig2", "prepare-cat"])
     parser.add_argument("--engine", default="baseline", choices=sorted(ENGINES))
     parser.add_argument("--floor", type=float, default=0.75)
     parser.add_argument("--gap", type=float, default=None, help="likely_margin override")

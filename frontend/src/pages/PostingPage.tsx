@@ -4,6 +4,9 @@
 // the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
 import { useEffect, useRef, useState } from "react";
 import {
+  earlierPost,
+  EARLIER_LINE,
+  type EarlierState,
   saveCrops,
   savedCrops,
   suggestedCrop,
@@ -23,6 +26,19 @@ import {
   savePhotos,
   savedTrim,
   saveTrim,
+  savedSoundVersion,
+  saveSoundVersion,
+  latchVoices,
+  type VoicesLatch,
+  changedVersion,
+  postedSound,
+  sentCrop,
+  activeLook,
+  savedLook,
+  saveLook,
+  type PictureLook,
+  type SoundImprove,
+  type SoundMode,
   postPreview,
   postVisit,
   postableVisits,
@@ -44,14 +60,16 @@ import Pill from "../ui/Pill";
 import { StatusText, useLayerStatus } from "../ui/LayerStatus";
 
 const POSTED_EXTRA = ["Posted to iNaturalist"];
-import { LIST_COVERS, postFooter, splitByName, verdictPill } from "./postingView";
+import { LIST_COVERS, picturesWaiting, postFooter, splitByName, verdictPill } from "./postingView";
 import { useBackToClose } from "../hooks/useBackToClose";
 import CropTool from "../ui/CropTool";
 import "../ui/review-list.css";
 import "../ui/posting.css";
 import FramePicker, { clockAt } from "../ui/FramePicker";
 import Lightbox from "../ui/Lightbox";
-import SoundTrim from "../ui/SoundTrim";
+import SoundTrim, { PREPARE_LIMIT_MS } from "../ui/SoundTrim";
+import PictureVersion from "../ui/PictureVersion";
+import { useSettled } from "../ui/SoundVersion";
 
 function errorText(reason: unknown): string {
   return reason instanceof Error ? reason.message : String(reason);
@@ -311,11 +329,80 @@ export function PostPreviewCard({
     setSoundChoice(value);
     saveTrim(encounterId, value);
   };
+  // Original or Improved (the owner's sliders): remembered in this browser for every post.
+  const [storedVersion, setSoundVersion] = useState(savedSoundVersion);
+  // The Voices switch is not stored: it is latched as the record opens, by speech inside
+  // the chosen part; only the owner's tap changes it (moving the trim never does), and Reset sets
+  // it by the part chosen at that moment.
+  const [voicesLatch, setVoicesLatch] = useState<VoicesLatch | null>(null);
+  const voicesOn = latchVoices(voicesLatch, encounterId, preview?.sound, soundChoice?.trim).on;
+  const soundVersion = { mode: storedVersion.mode, improve: { ...storedVersion.improve, voices_on: voicesOn } };
+  const chooseVersion = (change: { mode?: SoundMode; improve?: SoundImprove }) => {
+    if (change.improve) setVoicesLatch({ id: encounterId, on: change.improve.voices_on });
+    setSoundVersion((current) => {
+      const next = changedVersion(current, change);
+      saveSoundVersion(next.mode, next.improve);
+      return next;
+    });
+  };
+  // Original or Improved for all chosen pictures, per visit in this browser (light differs
+  // from visit to visit). Sliders reach the page at once; the picture addresses follow
+  // once the hand rests, and Post sends what the sliders show.
+  const [pictureVersion, setPictureVersion] = useState(() => savedLook(encounterId));
+  const choosePicture = (change: { mode?: SoundMode; look?: PictureLook }) =>
+    setPictureVersion((current) => {
+      const next = { mode: change.mode ?? current.mode, look: change.look ?? current.look };
+      saveLook(encounterId, next);
+      return next;
+    });
+  const postedLook = activeLook(pictureVersion);
+  // Only slider moves wait for the rest; a press on Original or Improved acts at once.
+  const settledLook = useSettled(pictureVersion.look);
+  const shownLook = activeLook({ mode: pictureVersion.mode, look: settledLook });
+  const lookKey = shownLook ? Object.values(shownLook).join(",") : "";
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ url: string; problems: string[] } | null>(
     null,
   );
+  // A visit posted before: what iNaturalist says about that observation (13 Dec 2026). Only
+  // "gone" (the owner deleted it there) opens the panel for a new post; Post checks again itself.
+  // Each Check again is a new ask; until its answer comes the line says it is asking.
+  const [asks, setAsks] = useState(0);
+  const [answer, setAnswer] = useState<{ ask: number; state: EarlierState } | null>(null);
+  const askedPosted = !!preview?.posted && !result;
+  // The repost preview, once loaded, is kept: a new ask (Check again, or after a refused
+  // Post) never reloads it, so what the owner typed and chose stays.
+  const repostLoaded = useRef(false);
+  const earlier: EarlierState | "asking" | null = !preview?.posted
+    ? null
+    : answer?.ask === asks
+      ? answer.state
+      : "asking";
+  useEffect(() => {
+    if (!askedPosted) return;
+    let alive = true;
+    const ask = asks;
+    const done = startTask(EARLIER_LINE.asking);
+    earlierPost(encounterId)
+      .then(async ({ state }) => {
+        if (state !== "gone" || repostLoaded.current) return state;
+        const fresh = await postPreview(encounterId, true);
+        if (alive) {
+          repostLoaded.current = true;
+          setPreview(fresh);
+          setDescription(fresh.description);
+        }
+        return state;
+      })
+      .catch((): EarlierState => "unknown")
+      .then((state) => alive && setAnswer({ ask, state }))
+      .finally(done);
+    return () => {
+      alive = false;
+      done();
+    };
+  }, [askedPosted, encounterId, asks]);
   useEffect(() => {
     // The card is keyed by the visit, so a new visit starts with an empty preview.
     let alive = true;
@@ -325,13 +412,14 @@ export function PostPreviewCard({
         setPreview(value);
         setFramesState((savedPhotos(encounterId) ?? []).slice(0, MAX_PHOTOS));
         setDescription(value.description);
-        if (value.sound)
-          setSoundChoice(
-            savedTrim(encounterId) ?? {
-              include: value.sound.include,
-              trim: value.sound.trim,
-            },
-          );
+        if (value.sound) {
+          const chosen = savedTrim(encounterId) ?? {
+            include: value.sound.include,
+            trim: value.sound.trim,
+          };
+          setSoundChoice(chosen);
+          setVoicesLatch((latch) => latchVoices(latch, encounterId, value.sound, chosen.trim));
+        }
       })
       .catch((reason) => alive && setError(errorText(reason)));
     return () => {
@@ -341,6 +429,26 @@ export function PostPreviewCard({
   // A FALCON from 19 Nov on posts whole frames and accepts crops; an older one still
   // crops suggested frames itself until it is restarted.
   const canCrop = preview?.max_photos !== undefined;
+  // A chosen picture's box is kept by its frame, crop and retry (it stays in place while a
+  // new version loads); its loading state also follows the picture sliders.
+  const shotKey = (id: string) => `${id}|${canCrop && crops[id] ? crops[id].join(",") : ""}|${retries[id] ?? 0}`;
+  const pictureKey = (id: string) => `${shotKey(id)}|${lookKey}`;
+  // While improved pictures are prepared the app's status line says so; it ends when each
+  // has loaded or failed, and after 10 s at most.
+  const pendingPictures = shownLook
+    ? frames.filter((id) => !loaded[pictureKey(id)]).map(pictureKey).join(";")
+    : "";
+  const [gaveUp, setGaveUp] = useState("");
+  const preparingPictures = !!pendingPictures && gaveUp !== pendingPictures;
+  useEffect(() => {
+    if (!preparingPictures) return;
+    const done = startTask("Preparing the improved picture…");
+    const limit = setTimeout(() => setGaveUp(pendingPictures), PREPARE_LIMIT_MS);
+    return () => {
+      clearTimeout(limit);
+      done();
+    };
+  }, [preparingPictures, pendingPictures]);
   function choose(id: string) {
     if (frames.includes(id)) {
       setFrames((list) => list.filter((item) => item !== id));
@@ -359,12 +467,11 @@ export function PostPreviewCard({
     setError("");
     const done = startTask("Posting…");
     try {
-      const sound =
-        preview?.sound && soundChoice?.include
-          ? { start: soundChoice.trim[0], end: soundChoice.trim[1] }
-          : null;
+      const sound = postedSound(!!preview?.sound, soundChoice, soundVersion);
       const chosenCrops = Object.fromEntries(
-        Object.entries(crops).filter(([id]) => frames.includes(id)),
+        Object.entries(crops)
+          .filter(([id]) => frames.includes(id))
+          .map(([id, crop]) => [id, sentCrop(crop)]),
       );
       const answer = await postVisit(
         encounterId,
@@ -372,16 +479,21 @@ export function PostPreviewCard({
         sound,
         description,
         canCrop ? chosenCrops : {},
+        frames.length ? postedLook : null,
       );
       setResult(answer);
       savePhotos(encounterId, null);
       saveTrim(encounterId, null);
       saveCrops(encounterId, null);
+      saveLook(encounterId, null);
       done();
       confirm("Posted to iNaturalist");
       onPosted();
     } catch (reason) {
       setError(errorText(reason));
+      // Posting again and refused: iNaturalist is asked again, so the line agrees with
+      // the server's own check.
+      if (preview?.posted) setAsks((n) => n + 1);
     } finally {
       done();
       setBusy(false);
@@ -436,14 +548,39 @@ export function PostPreviewCard({
         </div>
       </article>
     );
-  const posted = result ?? preview.posted;
+  // Posted before and not (yet) found deleted on iNaturalist: the line and Check again only.
+  const posted = result ?? (earlier === "gone" ? null : preview.posted);
+  const earlierLine =
+    !result && preview.posted && earlier ? (
+      <div className="pp-earlier">
+        <p className="pp-earlier-line" role="status">
+          <span>{EARLIER_LINE[earlier]}</span>
+          {/* As wide as the longest answer, so Check again does not move when it comes. */}
+          <span className="pp-earlier-widest" aria-hidden="true">
+            {EARLIER_LINE.there}
+          </span>
+        </p>
+        {earlier !== "gone" && (
+          <button
+            type="button"
+            className="secondary pp-earlier-again"
+            // Kept in place while asking, so nothing moves when the answer comes.
+            style={earlier === "asking" ? { visibility: "hidden" } : undefined}
+            onClick={() => setAsks((n) => n + 1)}
+          >
+            Check again
+          </button>
+        )}
+      </div>
+    ) : null;
   const name =
     preview.species.common_name || preview.species.scientific_name || "No species name";
   // A post needs a photo or the sound (a sound visit has no photos).
   const hasSound = !!preview.sound && !!soundChoice?.include;
-  const pictureKey = (id: string) => `${id}|${(canCrop && crops[id]) ? crops[id].join(",") : ""}|${retries[id] ?? 0}`;
   const failedPictures = frames.filter((id) => loaded[pictureKey(id)] === "failed").length;
-  const waitingPictures = frames.filter((id) => !loaded[pictureKey(id)]).length;
+  // Post waits for the first load of a newly chosen or newly cropped picture only; a reload
+  // after the picture sliders or the switch does not hold it (Post sends by values).
+  const waitingPictures = picturesWaiting(frames, loaded, pictureKey, shotKey);
   const footer = postFooter({
     problems: posted ? [] : preview.problems,
     account: !!account,
@@ -476,9 +613,10 @@ export function PostPreviewCard({
           </div>
         </div>
       {posted ? (
-        <p className="muted">This visit is on iNaturalist.</p>
+        earlierLine ?? <p className="muted">This visit is on iNaturalist.</p>
       ) : (
         <>
+          {earlierLine}
           {preview.warnings.map((warning) => (
             <p className="banner banner-warn" key={warning}>
               {warning}
@@ -564,14 +702,16 @@ export function PostPreviewCard({
                           <button
                             type="button"
                             className="pp-zoom"
-                            onClick={() => setZoom(photoUrl(encounterId, id, canCrop ? crop : null))}
+                            onClick={() => setZoom(photoUrl(encounterId, id, canCrop ? crop : null, shownLook))}
                             aria-label={`Picture ${index + 1}: open full size`}
                           >
                             <img
-                              key={pictureKey(id)}
-                              src={`${photoUrl(encounterId, id, canCrop ? crop : null)}${retries[id] ? `${canCrop && crop ? "&" : "?"}retry=${retries[id]}` : ""}`}
+                              key={shotKey(id)}
+                              src={withRetry(photoUrl(encounterId, id, canCrop ? crop : null, shownLook), retries[id])}
                               alt={`Picture ${index + 1}`}
-                              onLoad={() => setLoaded((all) => ({ ...all, [pictureKey(id)]: "ok" }))}
+                              onLoad={() =>
+                                setLoaded((all) => ({ ...all, [pictureKey(id)]: "ok", [`shot:${shotKey(id)}`]: "ok" }))
+                              }
                               onError={() => setLoaded((all) => ({ ...all, [pictureKey(id)]: "failed" }))}
                             />
                           </button>
@@ -622,6 +762,16 @@ export function PostPreviewCard({
                   })}
                 </ol>
               )}
+              {/* Under the pictures, as in the sound part: the hand never covers the picture
+                  while a slider is dragged, and before and after flip right under it. */}
+              {frames.length > 0 && (
+                <PictureVersion
+                  mode={pictureVersion.mode}
+                  look={pictureVersion.look}
+                  onMode={(mode) => choosePicture({ mode })}
+                  onLook={(look) => choosePicture({ look })}
+                />
+              )}
               {cropping && (
                 <CropTool
                   src={photoUrl(encounterId, cropping)}
@@ -654,6 +804,10 @@ export function PostPreviewCard({
                 trim={soundChoice.trim}
                 onInclude={(include) => chooseSound({ ...soundChoice, include })}
                 onTrim={(trim) => chooseSound({ ...soundChoice, trim })}
+                mode={soundVersion.mode}
+                improve={soundVersion.improve}
+                onMode={(mode) => chooseVersion({ mode })}
+                onImprove={(improve) => chooseVersion({ improve })}
               />
             </section>
           )}
@@ -714,6 +868,15 @@ export function PostPreviewCard({
               role="status"
             >
               {footer.text}
+              {hasSound && !footer.reason && (
+                <span className="pp-sound-version">
+                  {" "}
+                  · Sound: {soundVersion.mode === "improved" ? "improved" : "original"}
+                </span>
+              )}
+              {postedLook && frames.length > 0 && !footer.reason && (
+                <span className="pp-picture-version"> · Pictures: improved</span>
+              )}
             </p>
             {!footer.reason && (
               <button
@@ -732,6 +895,10 @@ export function PostPreviewCard({
     </article>
   );
 }
+
+/** A picture address with a retry count added, so a failed picture is asked for again. */
+const withRetry = (url: string, retry: number | undefined) =>
+  retry ? `${url}${url.includes("?") ? "&" : "?"}retry=${retry}` : url;
 
 /** Small screens show the list, then the chosen visit as a full-screen step. */
 function useNarrow(): boolean {
@@ -795,6 +962,7 @@ function PostRow({
       >
         {tile && !failed ? (
           <img
+            className={sound ? "spec-gray" : undefined}
             src={tile}
             alt=""
             loading="lazy"
@@ -839,8 +1007,9 @@ export function selectionOnLoad(
 
 /** Why the visit in the address cannot be posted, in one plain sentence, or "". */
 export function linkProblem(preview: Pick<PostPreview, "problems" | "posted">): string {
-  if (preview.posted || preview.problems.includes("Already posted."))
-    return "This visit is already on iNaturalist.";
+  // A visit posted before opens its panel, which asks iNaturalist whether that
+  // observation is still there and may then allow a new post (13 Dec 2026).
+  if (preview.posted) return "";
   if (preview.problems.includes("Only visits you confirmed or corrected can be posted."))
     return "This visit cannot be posted: confirm or correct it on Review first.";
   return "";
@@ -1065,6 +1234,14 @@ export default function PostingPage() {
                       {item.scientific_name} · {when(item.posted_at)}{" "}
                       <Icon name="external" size={12} />
                     </a>
+                    <button
+                      type="button"
+                      className="text-button pp-open-posted"
+                      aria-label={`Open ${item.scientific_name ?? "this visit"} here`}
+                      onClick={() => select(item.encounter_id)}
+                    >
+                      Open here
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -1097,7 +1274,12 @@ export default function PostingPage() {
         {narrow ? (
           panelOpen && selected ? (
             <PanelLayer
-              title={selectedVisit?.name || selectedVisit?.scientific_name || "Visit"}
+              title={
+                selectedVisit?.name ||
+                selectedVisit?.scientific_name ||
+                list?.posted.find((item) => item.encounter_id === selected)?.scientific_name ||
+                "Visit"
+              }
               onBack={closePanel}
             >
               {panel}

@@ -39,6 +39,18 @@ export function postFooter(o: {
   return { text: sendsText(o.pictures, o.sound), ready: true, reason: false };
 }
 
+/** How many chosen pictures Post waits for: the first load of a newly chosen or newly
+ * cropped picture only. A reload after the picture sliders or the switch (same frame and
+ * crop, loaded before in any version) does not hold Post, because Post sends by values. */
+export function picturesWaiting(
+  ids: string[],
+  loaded: Record<string, "ok" | "failed">,
+  pictureKey: (id: string) => string,
+  shotKey: (id: string) => string,
+): number {
+  return ids.filter((id) => !loaded[pictureKey(id)] && loaded[`shot:${shotKey(id)}`] !== "ok").length;
+}
+
 /** "1 picture", "2 pictures and the sound", "The sound". */
 export function sendsText(pictures: number, sound: boolean): string {
   const parts = [];

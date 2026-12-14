@@ -45,6 +45,7 @@ export type IconName =
   | "chevron"
   | "external"
   | "focus"
+  | "focusExit"
   | "pause"
   | "menu"
   | "map"
@@ -95,6 +96,8 @@ const paths: Record<IconName, string> = {
   chevron: "m9 6 6 6-6 6",
   external: "M14 4h6v6m0-6-9 9M18 14v6H4V6h6",
   focus: "M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5M12 12h.01",
+  // The counterpart of focus: four corners pointing inward (leave full screen).
+  focusExit: "M9 4v5H4m11-5v5h5m0 6h-5v5m-6 0v-5H4",
   pause: "M8 5v14m8-14v14",
   menu: "M4 6h16M4 12h16M4 18h16",
   map: "M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2Zm0 0v14m6-12v14",

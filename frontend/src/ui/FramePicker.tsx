@@ -5,14 +5,14 @@
 import { useEffect, useRef, useState } from "react";
 import {
   filmstripUrl,
+  frameStep,
   pickable,
   withArticle,
   pickedId,
   visitClip,
   type VisitClip,
 } from "../api/inaturalist";
-
-const FRAME = 1 / 15; // the recording's frame step
+import { SMALL_COPY_NOTE, smallEvidenceUrl } from "../components/EvidencePlayer";
 
 /** "1:47" for seconds in the recording. */
 export function clockAt(seconds: number): string {
@@ -38,6 +38,8 @@ export default function FramePicker({
   onClose: () => void;
 }) {
   const video = useRef<HTMLVideoElement>(null);
+  const [small, setSmall] = useState(false);
+  const [smallFailed, setSmallFailed] = useState(false);
   const [clip, setClip] = useState<VisitClip | null>(null);
   const [error, setError] = useState("");
   const [now, setNow] = useState(0);
@@ -61,7 +63,8 @@ export default function FramePicker({
   function onKey(event: React.KeyboardEvent) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
     event.preventDefault();
-    const step = (event.shiftKey ? 1 : FRAME) * (event.key === "ArrowLeft" ? -1 : 1);
+    const frame = clip ? frameStep(clip) : 1 / 15;
+    const step = (event.shiftKey ? 1 : frame) * (event.key === "ArrowLeft" ? -1 : 1);
     seek((video.current?.currentTime ?? now) + step);
   }
   if (error) return <p className="banner banner-bad">{error}</p>;
@@ -73,11 +76,18 @@ export default function FramePicker({
     <div className="frame-picker" tabIndex={0} onKeyDown={onKey}>
       <video
         ref={video}
-        src={`/api/evidence/${encodeURIComponent(clip.evidence_id)}/media`}
+        // The picked frame is cut from the full recording on the server; only the view
+        // falls back to the 640 px copy where the browser has no H.265.
+        src={small ? smallEvidenceUrl(clip.evidence_id) : `/api/evidence/${encodeURIComponent(clip.evidence_id)}/media`}
         controls
         muted
         playsInline
         preload="auto"
+        onError={(event) => {
+          const code = event.currentTarget.error?.code;
+          if (!small && (code === 3 || code === 4)) setSmall(true);
+          else if (small) setSmallFailed(true);
+        }}
         onLoadedMetadata={(event) => {
           setDuration(event.currentTarget.duration || 0);
           seek(clip.start_s); // open at the start of this visit, not at 0:00
@@ -93,6 +103,7 @@ export default function FramePicker({
           <span className="visit-span-now" style={{ left: `${(now / duration) * 100}%` }} />
         </div>
       )}
+      {small && !smallFailed && <p className="muted small-note">{SMALL_COPY_NOTE}</p>}
       <p className="visit-span-words">
         This visit: {clockAt(clip.start_s)} to {clockAt(clip.end_s)} of the recording
         {duration > 0 ? ` (${clockAt(duration)} long)` : ""}. Green dot: an animal was

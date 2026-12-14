@@ -63,6 +63,9 @@ class LiveStart(CameraConnection):
 
 class CameraProfileWrite(CameraConnection):
     audio_enabled: bool = True
+    # An empty or missing password keeps the saved one (same camera and account);
+    # removing it takes this explicit flag.
+    clear_password: bool = False
 
 
 class CameraProfile(BaseModel):
@@ -73,6 +76,10 @@ class CameraProfile(BaseModel):
     has_password: bool = False
     audio_enabled: bool = True
     updated_at: str | None = None
+    # The part of the picture the detector looks at (shares of the frame; read only).
+    area: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+    # The detector's input size for this camera (read only; 960 as the webcam).
+    detector_size: int = 960
 
 
 class LiveState(BaseModel):

@@ -294,8 +294,8 @@ def create_viewer_app(
             plays.append(time.time())
             store.log("clip", who.viewer_id, evidence_id)
         headers = {"Range": wanted} if wanted else {}
-        # Friends get the 640 px copy (~5 MB a minute); this computer keeps the full file.
-        upstream_request = client.build_request("GET", f"/api/evidence/{evidence_id}/small.mp4", headers=headers)
+        # Friends get their own 640 px copy (~5 MB a minute, detected speech silenced; outgoing.py).
+        upstream_request = client.build_request("GET", f"/api/evidence/{evidence_id}/shared.mp4", headers=headers)
         upstream_response = await client.send(upstream_request, stream=True)
         size = int(upstream_response.headers.get("content-length") or 0)
         kind = upstream_response.headers.get("content-type", "")

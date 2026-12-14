@@ -40,7 +40,9 @@ def read_json(path: Path) -> Any:
 
 def normalized_config(raw: dict[str, Any]) -> dict[str, Any]:
     # Old jobs lack classifier_mode and optional site coordinates; apply schema defaults.
-    return AnalysisSettings.model_validate(raw).model_dump(mode="json")
+    # A job without classifier_mode predates BioCLIP 2.5, so it ran BioCLIP 2 (the
+    # schema's default has since changed).
+    return AnalysisSettings.model_validate({"classifier_mode": "bioclip_2", **raw}).model_dump(mode="json")
 
 
 def common_config(config: dict[str, Any]) -> dict[str, Any]:

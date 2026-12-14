@@ -437,20 +437,17 @@ def test_people_seen_around_a_clip_are_masked_and_counted(capture):
     assert capture.recorder.redactions[-1] == []
 
 
-def test_human_voice_seconds_are_silenced_in_saved_audio(capture):
+def test_saved_sound_is_complete_at_home(capture):
+    # The owner's choice of 11 Dec 2026: nothing is silenced in what is kept on the PC.
     rate = 8000
     samples = np.full(9 * rate, 1000, dtype=np.int16)
     chunk = AudioChunk(10000, samples.astype("<i2").tobytes(), sample_rate=rate)
     event = audio(13000)
     capture.events.append(event)
-    # Voices from 12 s to 15 s of session time overlap the 11-16 s clip.
-    capture.encounter.audio(chunk, [event], mute=[(12000, 15000), (30000, 33000)])
+    capture.encounter.audio(chunk, [event])
     capture.encounter.flush_audio()
     record = capture.store.list()[0]
-    assert record.status == "ready" and "silenced" in (record.message or "")
+    assert record.status == "ready" and "silenced" not in (record.message or "")
     with wave.open(str(capture.store.safe_path(record.relative_path)), "rb") as saved:
         pcm = np.frombuffer(saved.readframes(saved.getnframes()), dtype="<i2")
-    assert pcm[: rate - 1].min() == 1000  # 11-12 s untouched
-    assert pcm[rate + 1 : 4 * rate - 1].max() == 0  # 12-15 s silenced
-    assert pcm[4 * rate + 1 :].min() == 1000  # 15-16 s untouched
-    assert capture.encounter.metrics()["audio_clips_with_voices_muted"] == 1
+    assert pcm.min() == 1000 and len(pcm) == 5 * rate

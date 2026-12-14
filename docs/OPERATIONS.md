@@ -15,11 +15,12 @@ as private and never put it in Git.
 | `data/samples/` | Media test uploads (originals) |
 | `data/settings.json` | Analysis settings, including the optional site location |
 | `data/private/camera.key` | Key that encrypts camera passwords and node pairing keys |
-| `data/private/appliance.json` | Automatic start preference |
+| `data/private/appliance.json` | Automatic start on or off (its `source` is only the fallback while no source is recorded) |
+| `data/state/last-source.json` | The field source that last started observing (`camera` or `node:<id>`, no secret); the automatic start resumes it while it still exists |
 | `data/private/server.log` | Log of a server started with `make start` |
 | `data/logs/*.jsonl` | Append-only compatibility copies of observations and reviews; `retention.jsonl` lists every recording removed |
 | `data/taxa/` | Local species list and iNaturalist response cache |
-| `models/` | Downloaded model weights (can be downloaded again) |
+| `models/` | Downloaded model weights (can be downloaded again), and the speech detector file placed by hand (`models/silero-vad/`) |
 
 On a sensor node: settings in `/etc/falcon-node/node.conf`, switches and camera settings in
 `/var/lib/falcon-node/state.json`, and readings not yet collected in
@@ -31,16 +32,39 @@ On a sensor node: settings in `/etc/falcon-node/node.conf`, switches and camera 
   before the first detection until 15 seconds pass with nothing detected, in parts of at
   most 10 minutes. A sound record covers the stretch in which a bird keeps calling, by the
   same rule.
-- Recordings are thinned automatically, once a day at 22:00 UTC (03:30 in India), whatever
-  the computer's own time zone: visits you **Confirm** or **Correct** keep their recordings
-  for good; **Discard** loses them one to two hours after your decision (an hourly pass
-  removes what was decided more than an hour ago; until then Undo brings it back); all
-  others after 60 days. The record, its picture and its details stay; a sound record
-  keeps its spectrogram. The very first run only writes a report
-  (`data/logs/retention-dry-run.json`).
-- Visits FALCON hid by itself that you have not reviewed 7 days after capture are cleared
-  completely, record and recording.
-- *Discard* keeps a record out of lists and exports, but keeps it in the audit trail.
+- Retention runs once a day at 22:00 UTC (03:30 in India), whatever the computer's own
+  time zone, with an hourly pass in between (rules since 12 Dec 2026):
+  - **Confirm** or **Correct**: record and recording kept for good.
+  - **Discard** / **Not an animal**: the hourly pass removes the recording once the
+    decision is an hour old (until then Undo brings it back); the daily run then removes
+    the record completely. A recording another kept record uses stays. One line per
+    removed record goes to `data/logs/discarded-records.jsonl` first.
+  - No decision, shown or hidden: the whole visit or sound bout is removed 7 days after
+    capture.
+  - **Unsure**: the recording goes after 60 days; the record, picture and details stay.
+  - Uncertain sound (a bout that would only be hidden) is removed by the hourly pass once
+    the bout is closed; `data/logs/sound-not-saved.jsonl` has one line a day with the
+    count and names.
+  - Night pictures below 0.50 (since 13 Dec 2026): a picture visit closed in true night
+    (`sun_phase` "night", twilight excluded) whose best species score is below 0.50 and
+    whose records are all unreviewed is removed by the hourly pass 30 minutes after it
+    closed, with its stay recording only when every record in it goes. Visits closed
+    before `data/logs/night-floor-since.txt` stay. One line per visit (pass
+    `night-floor`) goes to `retention.jsonl` first; `data/logs/night-pictures-not-saved.jsonl`
+    has one line a day. Floor and night test are constants in `services/retention.py`.
+  - The very first run only writes a report (`data/logs/retention-dry-run.json`). Before
+    the first run that deletes, the database is copied once to `data/backups/`.
+  - `python -m app.services.retention report` (in `backend/`) prints, read only, what the
+    next runs would remove.
+- What these rules can lose: a real bird that called faintly or once, and a real night
+  animal the model scored low. A confirmed or corrected record is never removed by them.
+- Sound that leaves the computer: the friends' copy (made the first time a friend opens a
+  clip, `*.shared.mp4` beside the recording) and the Camtrap DP export have detected speech
+  silenced; the recordings themselves stay complete. The *Complete FALCON archive* keeps
+  complete sound and is for your own keeping, not for sharing.
+- A stay from an IP camera with Mask people off is kept as the camera's own video packets;
+  a small 640 px copy (`*.small.mp4`, about 5 MB a minute) beside it plays in browsers
+  that cannot play H.265.
 - Media tests are temporary: **End test session** removes that session's uploads and results.
 - At start-up, half-written temporary files from a power cut are removed; a clip that was
   completely written is kept and marked partial.

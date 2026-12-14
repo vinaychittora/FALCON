@@ -18,9 +18,30 @@ third-party data or the user's recordings. These are separate artifacts and perm
 | Media tooling | FFmpeg GPL build from BtbN, PyAV | The selected [BtbN build](https://github.com/BtbN/FFmpeg-Builds) has its own GPL notices under `.tools/ffmpeg/LICENSE.txt`; [FFmpeg licensing](https://ffmpeg.org/legal.html) depends on build options. Do not redistribute the binary under the application's license. PyAV has its own [BSD license](https://github.com/PyAV-Org/PyAV/blob/main/LICENSE.txt). |
 | Sensor node stream server | MediaMTX v1.21.2, downloaded by `node/install.sh` and checked against its SHA-256 | [MIT](https://github.com/bluenviron/mediamtx/blob/main/LICENSE); its LICENSE is installed next to the binary. Not stored in this repository. |
 | Audio HAT mixer settings | `node/audio/da7212-onboard-mic1.state` from Waveshare's DA7212 Audio HAT (B) examples, unchanged | Apache 2.0, copyright Waveshare; see `node/audio/LICENSE-waveshare.txt`. |
+| Speech detector | Silero VAD v6.3, `silero_vad.jit`, 2,241,404 bytes; SHA-256 `07b3e9d41c520f59db3ca3f38fb944eb87e641bc3108ba14254f062b3fd9b24a`, placed by hand (see below) | [MIT](https://github.com/snakers4/silero-vad/blob/master/LICENSE), from [snakers4/silero-vad](https://github.com/snakers4/silero-vad). Not stored in this repository. |
 | Camtrap DP | Table schemas and profile referenced by URL in exports | [Camtrap DP](https://github.com/tdwg/camtrap-dp) by TDWG, MIT. |
 | Manufacturer drawings | Raspberry Pi, Camera Module 3 and Waveshare mechanical drawings and schematics, used to design the enclosure | Copyright of their makers. They are not part of this repository (`hardware/manufacturer-references/` is ignored by Git); download them from the makers' own sites. |
 | User samples | Original media supplied by the operator | User-provided content, not included in Git and not relicensed by this project. |
+
+## Speech detector file
+
+Sound that leaves the computer (the friends' copy, the Camtrap DP export, an iNaturalist
+post with Original sound) has detected speech silenced by the Silero speech detector. Get
+the file once, by hand:
+
+| | |
+| --- | --- |
+| Source | [github.com/snakers4/silero-vad](https://github.com/snakers4/silero-vad), release v6.3 (MIT) |
+| File | `silero_vad.jit` (the TorchScript model) |
+| Size | 2,241,404 bytes |
+| SHA-256 | `07b3e9d41c520f59db3ca3f38fb944eb87e641bc3108ba14254f062b3fd9b24a` |
+| Put it in | `models/silero-vad/silero_vad.jit` in the FALCON folder |
+
+Check it with `sha256sum models/silero-vad/silero_vad.jit` before you start FALCON. It runs
+on the processor and needs no graphics card. Without the file, or with a file of another
+hash, FALCON runs as before but claims nothing: it logs a warning, shared copies and the
+export carry no sound, and the posting page says "FALCON has not checked this sound for
+voices. Listen to it before you post." Your recordings at home are complete either way.
 
 ## Species lists: sources and terms
 
@@ -32,7 +53,7 @@ Two text files in `backend/app/inference/` decide which birds FALCON names by so
   Chandigarh, Delhi, Uttar Pradesh, Rajasthan, Madhya Pradesh and Gujarat. BirdNET listens
   for all of these.
 - `birdnet_rajasthan.txt`: the BirdNET labels of the birds on the regional species list
-  (Rajasthan, India). Only these are named; other calls are kept as *Unidentified sound*.
+  (Rajasthan, India). Only these are named; since 12 Dec 2026 other calls are not saved.
 
 The two lists in this release are built for that region. Another region needs the two list
 scripts changed.

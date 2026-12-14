@@ -168,6 +168,18 @@ def test_no_box_and_no_mention_when_mask_people_is_off(stays, monkeypatch):
     assert "grey box" not in (save(stays, rec, monkeypatch).message or "")
 
 
+def test_a_person_during_a_copied_recording_changes_nothing_and_raises_nothing(stays, monkeypatch):
+    observe(stays, 10_000)
+    rec = stays.recorder.recordings[0]
+    rec.people = None  # a CopyRecording has no list to mask from
+    # Even if boxes arrived (they only do with Mask people on, which never copies):
+    stays.encounter.people(11_000, [(0.2, 0.2, 0.4, 0.6)])
+    stays.encounter.people(12_000, [])
+    for ms in range(13_000, 30_000, 1000):
+        observe(stays, ms, detected=False)
+    assert "grey box" not in (save(stays, rec, monkeypatch).message or "")
+
+
 def chunk(start_ms, seconds=9.0, value=500):
     return AudioChunk(start_ms, np.full(round(seconds * RATE), value, dtype="<i2").tobytes(), RATE, "fixture")
 
@@ -178,13 +190,10 @@ def test_sound_track_fills_small_gaps_and_trims_overlap():
     ring.append(9400, chunk(9400, value=700).pcm, RATE)  # a 0.4 s gap
     ring.append(18000, chunk(18000, value=900).pcm, RATE)  # overlaps 0.4 s
     assert ring.end_ms == 27000
-    pcm, rate, muted = ring.slice(8000, 12000)
+    pcm, rate = ring.slice(8000, 12000)
     samples = np.frombuffer(pcm, dtype="<i2")
-    assert len(samples) == 4 * RATE and not muted
+    assert len(samples) == 4 * RATE
     assert samples[0] == 500 and samples[round(1.2 * RATE)] == 0 and samples[-1] == 700
-    ring.mute.append((10000, 11000))
-    pcm, _, muted = ring.slice(9400, 12000)
-    assert muted and not np.frombuffer(pcm, dtype="<i2")[round(1.0 * RATE):round(1.5 * RATE)].any()
 
 
 def test_a_calling_stretch_is_one_recording_with_five_seconds_before(stays):
@@ -223,8 +232,14 @@ def test_calls_far_apart_make_separate_recordings(stays):
     assert len([r for r in stays.store.list(source_id=SOURCE) if r.media_kind == "audio"]) == 2
 
 
-def test_small_copy_for_friends_is_640_wide_with_sound(tmp_path: Path):
+def test_small_copy_for_friends_is_640_wide_and_finishes_on_an_all_zero_sound_track(tmp_path: Path, monkeypatch):
+    # Its sound goes through the speech check (outgoing.py). Exact digital silence made
+    # FFmpeg's default AAC coder spin forever (11 Dec 2026); this track is all zeros.
+    from app.inference import speech
     from app.services.stays import make_small_copy
+
+    monkeypatch.setattr(speech, "available", lambda: True)
+    monkeypatch.setattr(speech, "speech_spans", lambda samples, rate, **kw: [])
 
     source = recording(tmp_path / "big.mp4", seconds=3)
     video = tmp_path / "stay.mp4"
@@ -234,6 +249,8 @@ def test_small_copy_for_friends_is_640_wide_with_sound(tmp_path: Path):
     assert small is not None and small.name == "stay.small.mp4"
     with av.open(str(small)) as copy:
         assert copy.streams.video[0].codec_context.width == 640 and copy.streams.audio
+    with av.open(str(video)) as home:
+        assert home.streams.audio  # the recording at home keeps its sound
     assert make_small_copy(video) == small  # made once
 
 
@@ -273,3 +290,36 @@ def test_real_encoder_writes_a_playable_stay_and_adds_sound(tmp_path: Path):
         assert joined.streams.video and joined.streams.audio
         assert float(joined.duration / av.time_base) == pytest.approx(5.0, abs=0.2)
     recorder.close()
+
+
+def test_the_small_copy_time_limit_follows_the_stay_length():
+    from app.services.stays import small_copy_limit
+
+    assert small_copy_limit(16.5) == 93.0  # c942e4fc: was allowed 30 minutes
+    assert small_copy_limit(181.35) == pytest.approx(422.7)  # 7bebae6b, copied in 71 s
+    assert small_copy_limit(600) == 1260.0 and small_copy_limit(3600) == 1500.0
+    assert small_copy_limit(None) == 600.0
+
+
+def test_a_copy_that_does_not_finish_is_killed_even_if_it_ignores_sigterm(tmp_path, monkeypatch, caplog):
+    # 11 Dec 2026: an FFmpeg that spun on a stay's sound held a core for 30 minutes.
+    import time
+
+    from app.services import stays as module
+
+    stubborn = tmp_path / "ffmpeg"
+    stubborn.write_text("#!/bin/sh\ntrap '' TERM\nsleep 30\n")
+    stubborn.chmod(0o755)
+    monkeypatch.setattr(module, "media_binary", lambda name: str(stubborn))
+    monkeypatch.setattr(module, "small_copy_limit", lambda seconds: 1.0)
+    monkeypatch.setattr(module, "media_seconds", lambda path: 10.0)
+    from app.inference import speech
+
+    monkeypatch.setattr(speech, "available", lambda: False)  # only the copy itself runs
+    video = tmp_path / "stay.mp4"
+    video.write_bytes(b"full")
+    began = time.monotonic()
+    assert module.make_small_copy(video) is None
+    assert time.monotonic() - began < 5
+    assert "ran past its 1 s limit" in caplog.text
+    assert not list(tmp_path.glob(".*part*")) and video.read_bytes() == b"full"

@@ -7,9 +7,16 @@ rule in lists, counts and the Species search (since 25 Nov 2026); Discard and No
 as before, and the Hidden status, attached rows and the 7-day clearing still only look at
 visits not yet reviewed."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
-from app.schemas import AnalysisSettings, Candidate, Classification, DetectorResult, Review, VisualEvent
+from app.schemas import (
+    AnalysisSettings,
+    Candidate,
+    Classification,
+    DetectorResult,
+    Review,
+    VisualEvent,
+)
 from app.services import retention
 from app.storage.jsonl import EventStore
 from app.storage.visits import VisitStore
@@ -92,5 +99,5 @@ def test_hidden_status_and_clearing_unchanged(tmp_path):
     hidden, _ = shown(events, hidden_only=True)
     assert hidden == {"v-open"}
     with events.database.connection() as connection:
-        due = retention.hidden_due(connection, datetime.now(timezone.utc) + timedelta(days=30))
+        due = retention.untouched_due(connection, datetime.now(UTC) + timedelta(days=30))
     assert set(due) == {"v-open"}

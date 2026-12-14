@@ -261,6 +261,7 @@ async def observe(node_id: str, request: Request) -> LiveState:
         status = await run_in_threadpool(manager.ensure_streaming, node_id)
         live_request = manager.live_request(node_id, load_analysis_settings(request.app.state.config), status)
         state: LiveState = request.app.state.live.start(live_request)
+        request.app.state.appliance.remember(f"node:{node_id}")
     except RuntimeError as exc:
         manager.observing = previous
         raise HTTPException(409, str(exc)) from None

@@ -1,6 +1,6 @@
 SHELL := /bin/bash
 export VIDEO
-.PHONY: setup install start stop status dev test lint build taxa handbooks benchmark
+.PHONY: setup install start stop status dev test lint build taxa handbooks benchmark lan
 setup:
 	bash scripts/bootstrap.sh
 install:
@@ -13,6 +13,8 @@ status:
 	bash scripts/serve.sh status
 dev:
 	bash scripts/dev.sh
+lan:
+	bash scripts/lan.sh
 test:
 	bash -c 'source scripts/env.sh && cd backend && pytest -q'
 	bash -c 'source scripts/env.sh && pytest -q scripts/test_*.py'

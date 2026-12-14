@@ -171,11 +171,13 @@ def encounters(
     request: Request,
     source_id: str | None = Query(None, pattern=r"^[0-9a-f]{24}$"),
     q: str | None = Query(None, max_length=160),
-    review_status: ReviewFilter | None = None,
-    modality: Literal["visual", "audio"] | None = None,
+    review_status: ReviewFilter | Literal["counted"] | None = None,
+    modality: Literal["visual", "audio", "seen_and_heard"] | None = None,
     scope: Literal["live", "all"] = "all",
     captured_from: AwareDatetime | None = None,
     captured_to: AwareDatetime | None = None,
+    period: Literal["24h", "7d", "30d"] | None = None,
+    species: str | None = Query(None, max_length=160),
     min_score: float | None = Query(None, ge=-1, le=1),
     include_discarded: bool = False,
     resolved_only: bool = False,
@@ -194,6 +196,10 @@ def encounters(
     lists only unreviewed pictures with no species, hidden ones included; hidden_only
     lists only the unreviewed visits FALCON hid (Review's "Hidden" status); group=stay
     (Review) pages by stay, so the visits of one stay recording are never split.
+    The Summary's links: species (exact scientific name of the visit's final identity),
+    review_status=counted (the Summary's "Verified + unreviewed"), modality=seen_and_heard
+    (picture visits during which the same name was heard), period (24h, 7d or 30d, in
+    place of captured_from).
     """
     if captured_from and captured_to and captured_from > captured_to:
         raise HTTPException(422, "The time window must start before it ends")
@@ -203,7 +209,7 @@ def encounters(
         include_discarded=include_discarded, q=q, limit=limit, offset=offset,
         resolved_only=resolved_only, order=order, hide_glimpses=hide_glimpses,
         tiers=load_analysis_settings(request.app.state.config), unidentified=unidentified,
-        hidden_only=hidden_only, group=group,
+        hidden_only=hidden_only, group=group, species=species or None, period=period,
     ))
     names = resolve_review_names([item.event for item in page.encounters], request.app.state.taxa)
     for item, event in zip(page.encounters, names, strict=True):

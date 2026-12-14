@@ -5,18 +5,21 @@
 """Read evidence and download a portable archive without exposing stream credentials."""
 
 import json
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from starlette.responses import FileResponse
+from starlette.responses import FileResponse, Response
 from starlette.types import Receive, Scope, Send
 
-from app.media.sound_cleanup import clean, read_wav, spectrogram_png, write_wav
+from app.media.sound_cleanup import clean_to_play, read_wav, spectrogram_png, write_wav
+from app.media.sound_improve import Improve, improved_wav
 from app.schemas_evidence import EvidencePage, EvidenceRecord
 from app.services import retention
 from app.services.evidence_export import InsufficientExportSpace, build_evidence_archive
-from app.services.stays import small_copy_path
+from app.services.stays import make_shared_copy, shared_copy_path, small_copy_path
 from app.storage.evidence import EvidenceStore
 
 router = APIRouter(prefix="/api/evidence", tags=["evidence"])
@@ -145,10 +148,7 @@ def evidence_media(evidence_id: str, request: Request) -> FileResponse:
 SMALL_DIRECT_BYTES = 64 * 1024**2
 
 
-@router.get("/{evidence_id}/small.mp4")
-def evidence_small(evidence_id: str, request: Request) -> FileResponse:
-    """The friends' page copy of a video: 640 px (made after a stay recording is
-    saved), or the clip itself when it is small; 404 while a large one has no copy."""
+def _video_path(request: Request, evidence_id: str) -> Path:
     store: EvidenceStore = request.app.state.evidence
     try:
         record = store.get(evidence_id)
@@ -159,12 +159,34 @@ def evidence_small(evidence_id: str, request: Request) -> FileResponse:
         raise HTTPException(404, "Evidence media is unavailable") from exc
     if record.media_kind != "video":
         raise HTTPException(404, "Only videos have a small copy")
+    return path
+
+
+@router.get("/{evidence_id}/small.mp4")
+def evidence_small(evidence_id: str, request: Request) -> FileResponse:
+    """The owner's own 640 px copy, complete sound (for a browser that cannot play H.265), or
+    the clip itself when it is small; 404 while a large one has no copy yet."""
+    path = _video_path(request, evidence_id)
     small = small_copy_path(path)
     if small.exists():
         return FileResponse(small, media_type="video/mp4", headers={"Cache-Control": "no-store"})
     if path.stat().st_size <= SMALL_DIRECT_BYTES:
         return FileResponse(path, media_type="video/mp4", headers={"Cache-Control": "no-store"})
     raise HTTPException(404, "The small copy is still being made")
+
+
+@router.get("/{evidence_id}/shared.mp4")
+def evidence_shared(evidence_id: str, request: Request) -> FileResponse:
+    """The friends' copy (the only one the friends' page can reach): the 640 px copy
+    with detected speech silenced, or without sound when nothing could check it
+    (outgoing.py). Never the clip itself, which carries its complete sound."""
+    path = _video_path(request, evidence_id)
+    shared = shared_copy_path(path)
+    if not shared.exists() and small_copy_path(path).exists():
+        make_shared_copy(path)  # made only when a friend first asks for it
+    if shared.exists():
+        return FileResponse(shared, media_type="video/mp4", headers={"Cache-Control": "no-store"})
+    raise HTTPException(404, "The friends' copy is still being made")
 
 
 def _sound_derivative(request: Request, evidence_id: str, kind: Literal["clean", "spectrogram"]) -> Path:
@@ -186,11 +208,12 @@ def _sound_derivative(request: Request, evidence_id: str, kind: Literal["clean",
     if record.media_kind != "audio":
         raise HTTPException(400, "Only sound clips can be cleaned")
     # The version in the name makes an improved cleaning apply to every clip at once
-    # (v2, 10 Nov: the soft gate); older cached copies are simply no longer used.
-    target = source.with_name(f"{source.stem}.{'clean-v2.wav' if kind == 'clean' else 'spectrogram.png'}")
+    # (v2, 10 Nov: the soft gate; v3, 11 Dec: the 250 Hz low cut and a level near
+    # -20 dBFS RMS); older cached copies are simply no longer used.
+    target = source.with_name(f"{source.stem}.{'clean-v3.wav' if kind == 'clean' else 'spectrogram.png'}")
     if not target.exists() or target.stat().st_mtime < source.stat().st_mtime:
         samples, rate = read_wav(source.read_bytes())
-        data = write_wav(clean(samples, rate), rate) if kind == "clean" else spectrogram_png(samples, rate)
+        data = write_wav(clean_to_play(samples, rate), rate) if kind == "clean" else spectrogram_png(samples, rate)
         temporary = target.with_name(f".{target.name}.tmp")
         temporary.write_bytes(data)
         temporary.replace(target)
@@ -203,6 +226,94 @@ def clean_sound(evidence_id: str, request: Request) -> FileResponse:
     return FileResponse(_sound_derivative(request, evidence_id, "clean"), media_type="audio/wav",
                         headers={"Cache-Control": "no-store"})
 
+
+# The improved copy of the last few clips and settings, so the sound and its picture of the
+# same settings are made once (13 Dec 2026). WAV bytes in memory only; nothing is stored.
+# At most 3 entries and 64 MB in all; a copy larger than that is not kept. A second ask for
+# the same clip and settings waits for the first instead of making it again.
+_IMPROVED: OrderedDict[tuple[str, float, int, Improve], bytes] = OrderedDict()
+_IMPROVED_KEEP = 3
+_IMPROVED_BYTES = 64 * 1024 * 1024
+_IMPROVED_LOCK = threading.Lock()
+_IMPROVED_MAKING: dict[tuple[str, float, int, Improve], threading.Lock] = {}
+
+
+def _audio_source(request: Request, evidence_id: str) -> Path:
+    store: EvidenceStore = request.app.state.evidence
+    try:
+        record = store.get(evidence_id)
+        source = store.media_path(record)
+    except KeyError as exc:
+        raise HTTPException(404, "Evidence not found") from exc
+    except (OSError, ValueError) as exc:
+        raise HTTPException(404, "Evidence media is unavailable") from exc
+    if record.media_kind != "audio":
+        raise HTTPException(400, "Only sound clips can be improved")
+    return source
+
+
+def _improved(request: Request, evidence_id: str, choice: Improve) -> bytes:
+    source = _audio_source(request, evidence_id)
+    stat = source.stat()
+    key = (evidence_id, stat.st_mtime, stat.st_size, choice)
+    with _IMPROVED_LOCK:
+        if key in _IMPROVED:
+            _IMPROVED.move_to_end(key)
+            return _IMPROVED[key]
+        making = _IMPROVED_MAKING.setdefault(key, threading.Lock())
+    with making:  # one maker per clip and settings; the others wait for it
+        with _IMPROVED_LOCK:
+            if key in _IMPROVED:
+                _IMPROVED.move_to_end(key)
+                return _IMPROVED[key]
+        try:
+            data = improved_wav(source.read_bytes(), choice)
+            with _IMPROVED_LOCK:
+                if len(data) <= _IMPROVED_BYTES:
+                    _IMPROVED[key] = data
+                    while len(_IMPROVED) > _IMPROVED_KEEP or sum(map(len, _IMPROVED.values())) > _IMPROVED_BYTES:
+                        _IMPROVED.popitem(last=False)
+        finally:
+            with _IMPROVED_LOCK:
+                _IMPROVED_MAKING.pop(key, None)
+    return data
+
+
+def _picture(wav: bytes) -> bytes:
+    """The same picture as the stored one (sound_cleanup.spectrogram_png): same size and
+    axes, so the play line and the call mark keep their places."""
+    samples, rate = read_wav(wav)
+    return spectrogram_png(samples, rate)
+
+
+@router.get("/{evidence_id}/improved.wav")
+def improved_sound(evidence_id: str, request: Request, loudness: float = 0.5, noise: float = 0.5,
+                   low_hz: float = 250.0, high_hz: float = 24000.0, voices: float = 0.5,
+                   voices_on: bool = True) -> Response:
+    """The saved sound clip, Improved with the owner's sliders (the same function as the posted
+    sound, media/sound_improve.py), over the whole clip: nothing trimmed or silenced, voices
+    turned down over the whole clip (or left, switch off), no speech check. Made on request,
+    nothing stored; the saved clip itself is never changed."""
+    choice = Improve(loudness, noise, low_hz, high_hz, voices, voices_on=voices_on)
+    return Response(_improved(request, evidence_id, choice), media_type="audio/wav",
+                    headers={"Cache-Control": "private, max-age=600"})
+
+
+@router.get("/{evidence_id}/improved.png")
+def improved_picture(evidence_id: str, request: Request, loudness: float = 0.5, noise: float = 0.5,
+                     low_hz: float = 250.0, high_hz: float = 24000.0, voices: float = 0.5,
+                     voices_on: bool = True) -> Response:
+    """The picture of improved.wav with the same settings. Made on request, nothing stored."""
+    choice = Improve(loudness, noise, low_hz, high_hz, voices, voices_on=voices_on)
+    return Response(_picture(_improved(request, evidence_id, choice)), media_type="image/png",
+                    headers={"Cache-Control": "private, max-age=600"})
+
+
+@router.get("/{evidence_id}/clean.png")
+def clean_picture(evidence_id: str, request: Request) -> Response:
+    """The picture of clean.wav (what Clean plays). Made on request, nothing stored."""
+    return Response(_picture(_sound_derivative(request, evidence_id, "clean").read_bytes()),
+                    media_type="image/png", headers={"Cache-Control": "no-store"})
 
 @router.get("/{evidence_id}/spectrogram.png")
 def sound_spectrogram(evidence_id: str, request: Request) -> FileResponse:

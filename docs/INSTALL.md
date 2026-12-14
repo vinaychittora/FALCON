@@ -40,7 +40,10 @@ Add `--include-domestic` so cattle, goats, camels, dogs and cats are labelled as
 animals instead of the nearest wild species.
 
 The first observation downloads the models: MegaDetector (about 120 MB), BioCLIP 2
-(1.7 GB) or BioCLIP 2.5 Huge (3.9 GB), and BirdNET (about 220 MB).
+(1.7 GB) or BioCLIP 2.5 Huge (3.9 GB), and BirdNET (about 220 MB). The speech detector
+(2 MB) is put in place by hand; see [the speech detector file](model-licenses.md#speech-detector-file).
+Without it FALCON runs, but the friends' copy and the export carry no sound, and the posting
+page says the sound was not checked.
 
 ```bash
 make status        # is it running?
@@ -58,8 +61,9 @@ bash scripts/install.sh --skip-setup --enable-service      # systemd user servic
 sudo loginctl enable-linger "$USER"                         # start at boot without logging in
 ```
 
-Then in FALCON → **Sensors** → **Start automatically**, switch it on and choose the sensor
-node or camera. After a power cut FALCON starts, reconnects and resumes observing. If
+Then start observing once on **Live**, and in FALCON → **Sensors** → **Start automatically**
+switch it on. After a power cut FALCON starts, reconnects and resumes observing the source
+that was observing last. If
 the stream drops it reconnects with growing pauses; if analysis stops making progress
 for three minutes the session restarts; if the process itself hangs for 15 minutes,
 systemd restarts it.
@@ -91,7 +95,8 @@ make start
 ```
 
 `data/` and `models/` are kept. If the service file changed, run
-`bash scripts/install.sh --skip-setup --enable-service` again.
+`bash scripts/install.sh --skip-setup --enable-service` again. What changes between
+releases, and any step an update needs, is in the [changelog](../CHANGELOG.md).
 
 ## Mini PC or Jetson later
 

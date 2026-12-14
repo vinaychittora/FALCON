@@ -82,6 +82,13 @@ class Database:
                 "CREATE TABLE IF NOT EXISTS legacy_import_offsets ("
                 "path TEXT PRIMARY KEY, imported_bytes INTEGER NOT NULL)"
             )
+            # An IP camera's detection area (shares of the frame, "x0,y0,x1,y1") and its
+            # detector input size; a table of its own so camera_profiles keeps the shape
+            # older FALCON code writes.
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS camera_areas ("
+                "profile_id TEXT PRIMARY KEY, area TEXT NOT NULL, detector_size INTEGER)"
+            )
             # Records removed on purpose (rats and mice at night): never imported again.
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS purged_events ("

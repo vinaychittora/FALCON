@@ -134,8 +134,10 @@ def _media_files(root: Path, relative: str | None) -> list[Path]:
     base = (root / relative).resolve()
     if base.parent != root.resolve():
         return []  # never outside the evidence folder
-    return [base, base.with_name(f"{base.stem}.small.mp4"), base.with_name(f"{base.stem}.spectrogram.png"),
-            base.with_name(f"{base.stem}.clean-v2.wav"), base.with_name(f"{base.stem}.clean.wav")]
+    return [base, base.with_name(f"{base.stem}.small.mp4"), base.with_name(f"{base.stem}.shared.mp4"),
+            base.with_name(f"{base.stem}.spectrogram.png"),
+            base.with_name(f"{base.stem}.clean-v2.wav"), base.with_name(f"{base.stem}.clean-v3.wav"),
+            base.with_name(f"{base.stem}.clean.wav")]
 
 
 @dataclass
@@ -232,9 +234,9 @@ def _purge_batch(database: Any, root: Path, visit_ids: list[str], reason: str,
                 chosen.append(visit_id)
         if not chosen:
             return
-        events = [e for v in chosen for e in found[v]]
+        event_ids = [e for v in chosen for e in found[v]]
         touched: set[str] = set()
-        for chunk in _chunks(events):
+        for chunk in _chunks(event_ids):
             marks = ",".join("?" * len(chunk))
             touched |= {row[0] for row in connection.execute(
                 f"SELECT evidence_id FROM evidence_links WHERE event_id IN ({marks})", chunk)}
@@ -252,7 +254,7 @@ def _purge_batch(database: Any, root: Path, visit_ids: list[str], reason: str,
             doomed.append((evidence_id, json.loads(row[1]).get("relative_path")))
             result.add("evidence", connection.execute(
                 "DELETE FROM evidence WHERE evidence_id=?", (evidence_id,)).rowcount)
-        for chunk in _chunks(events):
+        for chunk in _chunks(event_ids):
             marks = ",".join("?" * len(chunk))
             result.add("observation_terms", connection.execute(
                 f"DELETE FROM observation_terms WHERE event_id IN ({marks})", chunk).rowcount)
@@ -265,6 +267,68 @@ def _purge_batch(database: Any, root: Path, visit_ids: list[str], reason: str,
         marks = ",".join("?" * len(chosen))
         result.add("visits", connection.execute(f"DELETE FROM visits WHERE visit_id IN ({marks})", chosen).rowcount)
         result.visits += len(chosen)
+        result.removed += chosen
+    _remove_files(root, doomed, trash, result)
+
+
+REJECTED_STATUSES = ("discarded", "false_positive")  # Discard, Not an animal
+
+
+def purge_records(database: Any, root: Path, event_ids: Iterable[str], *, reason: str,
+                  trash: Path | None = None) -> Purged:
+    """Remove these records one by one, only while their verdict is still Discard or Not an
+    animal (an Undo in the meantime keeps them). A recording goes only when no other record
+    uses it; a visit row goes once none of its records is left."""
+    result = Purged()
+    ids = list(dict.fromkeys(event_ids))
+    for start in range(0, len(ids), 500):
+        _purge_records_batch(database, root, ids[start:start + 500], reason, trash, result)
+    return result
+
+
+def _purge_records_batch(database: Any, root: Path, event_ids: list[str], reason: str,
+                         trash: Path | None, result: Purged) -> None:
+    now = datetime.now(UTC).isoformat()
+    doomed: list[tuple[str, str | None]] = []
+    with database.connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        marks = ",".join("?" * len(event_ids))
+        rows = connection.execute(
+            f"SELECT event_id, json_extract(payload,'$.visit_id'), job_id FROM observations WHERE event_id IN ({marks}) "
+            f"AND review_status IN ({','.join('?' * len(REJECTED_STATUSES))})", [*event_ids, *REJECTED_STATUSES]).fetchall()
+        chosen = [row[0] for row in rows]
+        if not chosen:
+            return
+        visits = {(row[1], row[2]) for row in rows if row[1]}
+        marks = ",".join("?" * len(chosen))
+        touched = {row[0] for row in connection.execute(
+            f"SELECT evidence_id FROM evidence_links WHERE event_id IN ({marks})", chosen)}
+        result.add("evidence_links", connection.execute(
+            f"DELETE FROM evidence_links WHERE event_id IN ({marks})", chosen).rowcount)
+        for evidence_id in sorted(touched):
+            if connection.execute("SELECT 1 FROM evidence_links WHERE evidence_id=? LIMIT 1", (evidence_id,)).fetchone():
+                continue  # another record uses it: the file stays
+            row = connection.execute("SELECT status, payload FROM evidence WHERE evidence_id=?", (evidence_id,)).fetchone()
+            if row is None:
+                continue
+            if row[0] == "pending":
+                result.pending.add(evidence_id)
+                continue
+            doomed.append((evidence_id, json.loads(row[1]).get("relative_path")))
+            result.add("evidence", connection.execute("DELETE FROM evidence WHERE evidence_id=?", (evidence_id,)).rowcount)
+        result.add("observation_terms", connection.execute(
+            f"DELETE FROM observation_terms WHERE event_id IN ({marks})", chosen).rowcount)
+        result.add("review_audit", connection.execute(
+            f"DELETE FROM review_audit WHERE event_id IN ({marks})", chosen).rowcount)
+        connection.executemany("INSERT OR IGNORE INTO purged_events VALUES (?, ?, ?)",
+                               [(event_id, now, reason) for event_id in chosen])
+        result.add("observations", connection.execute(
+            f"DELETE FROM observations WHERE event_id IN ({marks})", chosen).rowcount)
+        for visit_id, job_id in sorted(visits):
+            if not connection.execute("SELECT 1 FROM observations WHERE job_id=? AND json_extract(payload,'$.visit_id')=? "
+                                      "LIMIT 1", (job_id, visit_id)).fetchone():
+                result.add("visits", connection.execute("DELETE FROM visits WHERE visit_id=?", (visit_id,)).rowcount)
+                result.visits += 1
         result.removed += chosen
     _remove_files(root, doomed, trash, result)
 

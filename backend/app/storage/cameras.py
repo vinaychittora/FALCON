@@ -7,13 +7,30 @@
 import os
 import stat
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import SecretStr
 
+from app.inference.area import IP_CAMERA_AREA, IP_DETECTOR_SIZE
 from app.schemas_live import CameraProfile, CameraProfileWrite, LiveStart
 from app.storage.database import Database
 from app.storage.jobs import now
+
+
+def valid_detector_size(size: int) -> bool:
+    return 320 <= size <= 1920 and size % 32 == 0
+
+
+def same_camera(old: str, new: str) -> bool:
+    """Same scheme, host and port (default 554 for RTSP and 322 for RTSPS when unwritten)."""
+    default = {"rtsp": 554, "rtsps": 322}
+    try:
+        a, b = urlsplit(old), urlsplit(new)  # a malformed bracket host raises here
+        return (a.scheme == b.scheme and (a.hostname or "").lower() == (b.hostname or "").lower()
+                and (a.port or default.get(a.scheme)) == (b.port or default.get(b.scheme)))
+    except ValueError:
+        return False
 
 
 class CameraSecretError(ValueError):
@@ -75,7 +92,55 @@ class CameraStore:
             has_password=bool(row["password_ciphertext"]),
             audio_enabled=bool(row["audio_enabled"]),
             updated_at=row["updated_at"],
+            area=self.area(),
+            detector_size=self.detector_size(),
         )
+
+    def area(self) -> tuple[float, float, float, float]:
+        """The IP camera's detection area: the stored one, else the whole picture."""
+        with self.database.connection() as connection:
+            row = connection.execute("SELECT area FROM camera_areas WHERE profile_id='default'").fetchone()
+        if row is not None:
+            try:
+                x0, y0, x1, y1 = (float(v) for v in str(row["area"]).split(","))
+                if 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1:
+                    return (x0, y0, x1, y1)
+            except ValueError:
+                pass
+        return IP_CAMERA_AREA
+
+    def set_area(self, area: tuple[float, float, float, float]) -> None:
+        """Store an area chosen from the camera's real picture (the command at the end)."""
+        x0, y0, x1, y1 = area
+        if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+            raise ValueError("The detection area must lie inside the frame")
+        with self.database.connection() as connection:
+            connection.execute(
+                "INSERT INTO camera_areas (profile_id, area) VALUES ('default', ?) "
+                "ON CONFLICT(profile_id) DO UPDATE SET area=excluded.area",
+                (",".join(f"{v:.4f}" for v in area),),
+            )
+
+    def detector_size(self) -> int:
+        """The IP camera's detector input size: the stored one, else IP_DETECTOR_SIZE."""
+        with self.database.connection() as connection:
+            row = connection.execute(
+                "SELECT detector_size FROM camera_areas WHERE profile_id='default'"
+            ).fetchone()
+        stored = row["detector_size"] if row is not None else None
+        size = int(stored) if stored is not None else IP_DETECTOR_SIZE
+        return size if valid_detector_size(size) else IP_DETECTOR_SIZE
+
+    def set_detector_size(self, size: int) -> None:
+        """Store the detector's input size for the IP camera (320 to 1920, a multiple of 32)."""
+        if not valid_detector_size(size):
+            raise ValueError("The detector size must be 320 to 1920 and a multiple of 32")
+        with self.database.connection() as connection:
+            connection.execute(
+                "INSERT INTO camera_areas (profile_id, area, detector_size) VALUES ('default', ?, ?) "
+                "ON CONFLICT(profile_id) DO UPDATE SET detector_size=excluded.detector_size",
+                (",".join(f"{v:.4f}" for v in self.area()), size),
+            )
 
     def save(self, request: CameraProfileWrite) -> CameraProfile:
         url = request.url.get_secret_value()
@@ -85,11 +150,15 @@ class CameraStore:
                 "SELECT url,username,password_ciphertext FROM camera_profiles WHERE profile_id='default'"
             ).fetchone()
             ciphertext: bytes | None = None
-            if request.password is not None:
-                raw = request.password.get_secret_value()
-                if raw:
-                    ciphertext = self._cipher(create=True).encrypt(raw.encode())
-            elif previous and previous["url"] == url and previous["username"] == username:
+            raw = request.password.get_secret_value() if request.password is not None else ""
+            if raw and not request.clear_password:
+                ciphertext = self._cipher(create=True).encrypt(raw.encode())
+            elif (not request.clear_password and previous and previous["username"] == username
+                    and same_camera(previous["url"], url)):
+                # An empty Password field keeps the saved one, also when only the path or
+                # query changed (rig 2: /cam/realmonitor -> /video/live). A different
+                # camera (scheme, host or port) or account never inherits it: the
+                # password would be sent to whatever the new address points at.
                 ciphertext = previous["password_ciphertext"]
             connection.execute(
                 "INSERT OR REPLACE INTO camera_profiles VALUES ('default', ?, ?, ?, ?, ?, ?)",
@@ -130,3 +199,45 @@ class CameraStore:
             # TRUNCATE removes old encrypted pages from the WAL after a forgotten profile.
         with self.database.connection() as connection:
             connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """The IP camera's detection area and detector size, from the command line:
+
+        python -m app.storage.cameras show
+        python -m app.storage.cameras area 0.10,0.10,0.90,0.85
+        python -m app.storage.cameras size 1280
+
+    The area is four shares of the whole frame: left, top, right, bottom. Start observing
+    again (Stop, then Start observing on Live) for a new area or size to apply."""
+    import argparse
+
+    from app.inference.area import WHOLE
+
+    parser = argparse.ArgumentParser(description="The IP camera's detection area and detector size.")
+    parser.add_argument("command", choices=["show", "area", "size"])
+    parser.add_argument("value", nargs="?", help="area: X0,Y0,X1,Y1 (or 'whole'); size: a number")
+    parser.add_argument("--data", type=Path, default=Path(__file__).resolve().parents[3] / "data")
+    args = parser.parse_args(argv)
+    store = CameraStore(Database(args.data / "falcon.sqlite3"), args.data / "private" / "camera.key")
+    try:
+        if args.command == "area":
+            if args.value is None:
+                parser.error("area needs X0,Y0,X1,Y1 or 'whole'")
+            area = WHOLE if args.value == "whole" else tuple(float(v) for v in args.value.split(","))
+            if len(area) != 4:
+                parser.error("area needs four numbers: X0,Y0,X1,Y1")
+            store.set_area(area)  # type: ignore[arg-type]
+        elif args.command == "size":
+            if args.value is None:
+                parser.error("size needs a number")
+            store.set_detector_size(int(args.value))
+    except ValueError as exc:
+        print(exc)
+        return 1
+    print(f"area {','.join(f'{v:.4f}' for v in store.area())}, detector size {store.detector_size()}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

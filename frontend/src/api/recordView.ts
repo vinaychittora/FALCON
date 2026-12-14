@@ -12,7 +12,7 @@ import {
   unidentifiedSound,
   visualCertainty,
 } from "./certainty";
-import { STATUS_LABELS, withDecision, type Encounter } from "./encounters";
+import { withDecision, type Encounter } from "./encounters";
 import { speciesModelName } from "./models";
 import {
   correctedNames,
@@ -260,18 +260,6 @@ export function noteDraft(
   return drafts[id] ?? stored ?? "";
 }
 
-/** The card's status pill. A stored correction to the model's own leading species was a
- * Confirm (Probable and Possible records are stored that way), so it reads Confirmed. */
-export function cardStatus(
-  status: ReviewStatus | "mixed",
-  event: Detection,
-  names?: TaxonNameIndex,
-): { label: string; tone: string } {
-  if (status === "corrected" && takenDecision(event, names) === "confirm")
-    return { label: "Confirmed", tone: "good" };
-  return STATUS_LABELS[status];
-}
-
 export function decisionLine(event: Detection, names?: TaxonNameIndex): string {
   const name = stripCandidate(leadingName(event, names));
   switch (takenDecision(event, names)) {
@@ -344,7 +332,7 @@ export async function storeReview(
   return withReview(item, snapshot, taxa);
 }
 
-/** The record view's red line after a failed save, undo or note (25 Nov, build 2b): when the
+/** The record view's red line after a failed save, undo or note (25 Nov, release 2.0): when the
  * cause is the network it says so; every other failure keeps the plain sentence. */
 export function failedSentence(what: "save" | "undo" | "note", reason: unknown): string {
   const network = reason instanceof NetworkError;
@@ -430,6 +418,8 @@ export interface EvidenceGroup {
   rows: EvidenceRow[];
   empty?: string;
   note?: string;
+  /** False when the note reports a disagreement: it gets a neutral mark, not a tick. */
+  noteAgrees?: boolean;
 }
 
 const candidateRow = (
@@ -505,6 +495,7 @@ export function evidenceGroups(
         },
       ],
       note: secondCheck,
+      noteAgrees: event.cleaned_agrees !== false,
     },
     {
       title: "Camera model",

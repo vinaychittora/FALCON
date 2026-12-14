@@ -215,7 +215,7 @@ class Stubbed(PostingService):
     def frame_candidates(self, visit: Visit) -> list[VisualEvent]:
         return visit.frames
 
-    def photo(self, visit: Visit, event_id: str, crop: object = None) -> bytes:
+    def photo(self, visit: Visit, event_id: str, crop: object = None, look: object = None) -> bytes:
         return b"jpeg-" + event_id.encode()
 
     def sound_source(self, visit: Visit) -> dict[str, Any] | None:
@@ -260,7 +260,7 @@ def test_post_sends_one_obscured_observation_with_fixed_rules(tmp_path: Path) ->
     service.paste_key(fake_token(NOW + timedelta(hours=24)))
     preview = service.preview("v1", None, NODES)
     assert preview["problems"] == []
-    assert "Weather at the visit: 22.1 °C, 66 % humidity, 974 hPa, dry." in preview["description"]
+    assert " · 22.1 °C · 66 % humidity · 974 hPa · dry" in preview["description"]
     assert "github.com/vinaychittora/FALCON" in preview["description"]
     result = service.post("v1", None, NODES, ["f1", "f2", "f2", "nope"], None, preview["description"])
     assert result["url"].endswith("/observations/9001")
@@ -274,7 +274,8 @@ def test_post_sends_one_obscured_observation_with_fixed_rules(tmp_path: Path) ->
     assert observation["observed_on_string"].endswith("+05:30")
     photos = [r for r in mock.requests if r.url.path.endswith("/observation_photos")]
     assert len(photos) == 2  # duplicates and unknown frames dropped
-    # posted once only
+    # posted once only, while that observation is on iNaturalist
+    mock.routes[("GET", "/observations/9001")] = {"total_results": 1, "results": [{"id": 9001}]}
     with pytest.raises(PostingError, match="Already posted"):
         service.post("v1", None, NODES, ["f1"], None, "")
     assert service.preview("v1", None, NODES)["posted"]["observation_id"] == 9001
@@ -402,7 +403,7 @@ def test_a_sound_visit_posts_with_its_sound_and_no_photos(tmp_path: Path) -> Non
     service.paste_key(fake_token(NOW + timedelta(hours=24)))
     preview = service.preview("s1", None, NODES)
     assert preview["problems"] == [] and preview["kind"] == "sound" and preview["frames"] == []
-    assert "Calling length: 3 s." in preview["description"] and "BirdNET" in preview["description"]
+    assert "Calling for 3 s" in preview["description"] and "BirdNET" in preview["description"]
     with pytest.raises(PostingError, match="photo or include the sound"):
         service.post("s1", None, NODES, [], None, "")
     service.post("s1", None, NODES, [], (2.0, 6.0), "")
@@ -461,6 +462,8 @@ def test_api_spot_and_note_round_trip(tmp_path: Path) -> None:
         assert client.put("/api/inaturalist/note", json={"note": "Hello"}).json()["note"] == "Hello"
         assert client.get("/api/inaturalist/key").json() == {"account": None}
         assert client.get("/api/inaturalist/visits").json()["visits"] == []
+        # Never posted: nothing to ask iNaturalist about (no outside call is made).
+        assert client.get("/api/inaturalist/visits/ghost/earlier").status_code == 404
 
 
 def test_a_chosen_frame_is_posted_whole_unless_the_owner_crops_it() -> None:
@@ -551,8 +554,264 @@ def test_a_picked_frame_at_a_fractional_time_is_read_from_a_real_recording(tmp_p
     cropped = Image.open(io.BytesIO(render_still(rgb, (0.4, 0.4, 0.5, 0.6), NOW, parse_crop([0.1, 0.1, 0.9, 0.9]))))
     assert cropped.size == (256, 144)
     # the recording's length gives the range a picked frame may come from
-    from app.services.inaturalist import recording_seconds
+    from app.services.inaturalist import recording_fps, recording_seconds
     assert abs((recording_seconds(path) or 0) - 3.0) < 0.2
+    assert recording_fps(path) == 15  # one arrow press in the frame picker is 1/15 s here
+    assert recording_fps(tmp_path / "missing.mp4") is None
     assert decode_frame(path, 2.9) is not None   # a moment near the end, outside any visit part
     late = decode_frame(path, 9.0)               # after the end: the last frame or nothing
     assert late is None or late.shape == (180, 320, 3)
+def posting_service(tmp_path: Path, mock: Recorder) -> WithSound:
+    settings = PostingSettings(tmp_path)
+    settings.set_spot("node-a", LAT, LON)
+    service = WithSound(Database(tmp_path / "db.sqlite3"), tmp_path, settings, mock.client(), clock=lambda: NOW)
+    service.wav = tone_wav(tmp_path / "call.wav")
+    service.paste_key(fake_token(NOW + timedelta(hours=24)))
+    return service
+
+
+def test_unchecked_sound_is_posted_as_played_and_he_is_asked_to_listen(tmp_path: Path, monkeypatch) -> None:
+    from app.inference import speech
+
+    monkeypatch.setattr(speech, "available", lambda: False)
+    mock = Recorder(UPLOADS)
+    service = posting_service(tmp_path, mock)
+    sound = service.preview("v1", None, NODES)["sound"]
+    assert sound["note"] == "FALCON has not checked this sound for voices. Listen to it before you post."
+    assert sound["speech"] is None
+    previewed = service.sound_wav(service.visit("v1", None), 2.0, 8.0)  # GET .../sound.wav plays this
+    service.post("v1", None, NODES, ["f1"], (2.0, 8.0), "")
+    upload = next(r for r in mock.requests if r.url.path.endswith("/observation_sounds"))
+    assert previewed[44:44 + 96000] in upload.content  # the posted sound is the previewed one
+
+
+def test_detected_speech_is_silenced_in_what_is_previewed_and_posted(tmp_path: Path, monkeypatch) -> None:
+    import wave
+
+    from app.inference import speech
+
+    monkeypatch.setattr(speech, "available", lambda: True)  # a stand-in detector: speech at 3-4 s
+    monkeypatch.setattr(speech, "speech_spans", lambda samples, rate, **kw: [(3.0, 4.0)])
+    mock = Recorder(UPLOADS)
+    service = posting_service(tmp_path, mock)
+    sound = service.preview("v1", None, NODES)["sound"]
+    assert sound["speech"] == [[3.0, 4.0]]
+    assert sound["note"] is None  # the page counts the stretches inside the trim
+    previewed = service.sound_wav(service.visit("v1", None), 2.0, 8.0)
+    with wave.open(io.BytesIO(previewed)) as reader:
+        rate = reader.getframerate()
+        samples = np.frombuffer(reader.readframes(reader.getnframes()), "<i2")
+    assert np.abs(samples[: int(0.9 * rate)]).max() > 1000  # 2-2.9 s kept
+    assert not samples[int(1.0 * rate):int(2.0 * rate)].any()  # 3-4 s silenced
+    assert np.abs(samples[int(2.1 * rate):]).max() > 1000  # 4.1-8 s kept
+    service.post("v1", None, NODES, ["f1"], (2.0, 8.0), "")
+    upload = next(r for r in mock.requests if r.url.path.endswith("/observation_sounds"))
+    assert samples.tobytes()[int(0.5 * rate) * 2:int(2.5 * rate) * 2] in upload.content
+
+
+# ------------------------------------------------------------------ posting again (13 Dec 2026)
+
+def _answer(status: int, body: Any = None) -> Any:
+    return lambda request: httpx.Response(status, json=body if body is not None else {})
+
+
+@pytest.mark.parametrize(("answer", "expected"), [
+    (_answer(404, {"error": "Not found"}), True),
+    (_answer(200, {"total_results": 0, "results": []}), True),
+    (_answer(200, {"total_results": 1, "results": [{"id": 9001}]}), False),
+    (_answer(200, {"total_results": 1, "results": [{"id": 1}]}), None),
+    (_answer(500), None),
+    (_answer(429), None),
+    (lambda request: httpx.Response(200, text="<html>"), None),
+    (_answer(200, ["odd"]), None),
+])
+def test_earlier_observation_is_gone_only_when_iNaturalist_says_so(answer: Any, expected: bool | None) -> None:
+    mock = Recorder({("GET", "/observations/9001"): answer})
+    assert mock.client().observation_gone(9001) is expected
+    assert [(r.method, r.url.path) for r in mock.requests] == [("GET", "/v1/observations/9001")]
+    assert "authorization" not in {k.lower() for k in mock.requests[0].headers}
+
+
+def test_earlier_observation_cannot_be_told_without_an_answer() -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("no answer", request=request)
+    assert INaturalistClient(transport=httpx.MockTransport(fail)).observation_gone(9001) is None
+
+
+def _posted_once(tmp_path: Path, earlier: Any) -> tuple[Recorder, Stubbed]:
+    mock = Recorder({**UPLOADS, ("GET", "/observations/9001"): earlier})
+    service = posting(tmp_path, mock)
+    service.paste_key(fake_token(NOW + timedelta(hours=24)))
+    service.post("v1", None, NODES, ["f1"], None, "")
+    with service.database.connection() as connection:  # posted an hour ago, the same day
+        connection.execute("UPDATE inat_posts SET posted_at=?", ((NOW - timedelta(hours=1)).isoformat(),))
+    mock.routes[("POST", "/observations")] = {"id": 9002}
+    mock.requests.clear()
+    return mock, service
+
+
+def test_a_visit_posted_before_waits_while_his_observation_is_there(tmp_path: Path) -> None:
+    mock, service = _posted_once(tmp_path, {"total_results": 1, "results": [{"id": 9001}]})
+    assert service.earlier_state("v1") == "there"
+    assert service.earlier_state("never-posted") is None
+    assert "Already posted." in service.preview("v1", None, NODES)["problems"]
+    with pytest.raises(PostingError, match="delete your observation on iNaturalist first"):
+        service.post("v1", None, NODES, ["f1"], None, "")
+    assert not [r for r in mock.requests if r.method != "GET"]
+
+
+def test_a_visit_posted_before_waits_when_iNaturalist_cannot_be_asked(tmp_path: Path) -> None:
+    mock, service = _posted_once(tmp_path, _answer(503))
+    assert service.earlier_state("v1") == "unknown"
+    # Even a page that previewed as "gone" (a stale tab) cannot post: Post asks again.
+    assert "Already posted." not in service.preview("v1", None, NODES, repost=True)["problems"]
+    with pytest.raises(PostingError, match="could not look at your earlier post"):
+        service.post("v1", None, NODES, ["f1"], None, "")
+    assert not [r for r in mock.requests if r.method != "GET"]
+
+
+def test_a_visit_is_posted_again_once_he_deleted_it_and_the_earlier_post_is_kept(tmp_path: Path) -> None:
+    mock, service = _posted_once(tmp_path, {"total_results": 1, "results": [{"id": 9001}]})
+    mock.routes[("GET", "/observations/9001")] = _answer(404, {"error": "Not found"})
+    assert service.earlier_state("v1") == "gone"
+    preview = service.preview("v1", None, NODES, repost=True)
+    assert preview["problems"] == []
+    # The deleted post of today makes way for the new one: no same-species reminder for itself.
+    assert preview["posted_today"] == 0 and preview["warnings"] == []
+    result = service.post("v1", None, NODES, ["f1"], None, "")
+    assert result["url"].endswith("/observations/9002")
+    # A new observation; nothing deleted or changed on iNaturalist.
+    assert {r.method for r in mock.requests} <= {"GET", "POST"}
+    assert [r.url.path for r in mock.requests if r.method == "POST" and r.url.path.endswith("/observations")] \
+        == ["/v1/observations"]
+    assert service.posted()["v1"]["observation_id"] == 9002
+    assert len(service.posted_today()) == 1  # the current post of each visit
+    with service.database.connection() as connection:
+        rows = [dict(r) for r in connection.execute("SELECT * FROM inat_posts_earlier")]
+    assert [(r["encounter_id"], r["observation_id"], r["url"]) for r in rows] == \
+        [("v1", 9001, "https://www.inaturalist.org/observations/9001")]
+    assert rows[0]["found_removed_at"] == NOW.isoformat()
+
+def test_a_post_set_aside_by_hand_comes_back_once_as_an_earlier_post(tmp_path: Path) -> None:
+    row = {"encounter_id": "v1", "observation_id": 9001, "url": "https://www.inaturalist.org/observations/9001",
+           "taxon_id": 7, "scientific_name": "Copsychus saularis", "posted_at": "2026-12-12T07:11:07+00:00",
+           "payload": "{}"}
+    (tmp_path / "state").mkdir()
+    aside = tmp_path / "state" / "inat-posts-set-aside.jsonl"
+    aside.write_text(json.dumps({"set_aside_at": "2026-12-13T15:21:22+00:00", "why": "the owner's words",
+                                 "table": "inat_posts", "row": row}) + "\n\n")
+    for _ in range(2):  # every start; kept once
+        service = posting(tmp_path, Recorder(UPLOADS))
+    with service.database.connection() as connection:
+        rows = [dict(r) for r in connection.execute("SELECT * FROM inat_posts_earlier")]
+    assert rows == [{**row, "found_removed_at": "2026-12-13T15:21:22+00:00"}]
+    assert service.posted() == {}  # not a current post: the visit may be posted again
+    assert aside.read_text().count("\n") == 2  # the file is left as it is
+
+def test_a_post_made_moments_ago_is_never_read_as_gone(tmp_path: Path) -> None:
+    """Their index may not show a brand-new observation yet: "no result" within 2 minutes
+    of posting is "cannot tell", so the panel never offers a duplicate."""
+    now = [NOW]
+    mock = Recorder({**UPLOADS, ("GET", "/observations/9001"): {"total_results": 0, "results": []}})
+    settings = PostingSettings(tmp_path)
+    settings.set_spot("node-a", LAT, LON)
+    service = Stubbed(Database(tmp_path / "db.sqlite3"), tmp_path, settings, mock.client(), clock=lambda: now[0])
+    service.paste_key(fake_token(NOW + timedelta(hours=24)))
+    service.post("v1", None, NODES, ["f1"], None, "")
+    now[0] = NOW + timedelta(seconds=90)
+    assert service.earlier_state("v1") == "unknown"
+    with pytest.raises(PostingError, match="could not look at your earlier post"):
+        service.post("v1", None, NODES, ["f1"], None, "")
+    now[0] = NOW + timedelta(minutes=2, seconds=1)
+    assert service.earlier_state("v1") == "gone"
+
+
+def test_an_odd_set_aside_file_never_stops_the_start(tmp_path: Path) -> None:
+    (tmp_path / "state").mkdir()
+    good = {"encounter_id": "v2", "observation_id": 5, "url": "u", "taxon_id": 7, "scientific_name": "X",
+            "posted_at": "2026-12-12T07:11:07+00:00", "payload": {"photos": 0, "sound": True}}
+    (tmp_path / "state" / "inat-posts-set-aside.jsonl").write_text("\n".join([
+        "not json at all",
+        json.dumps(["a", "list"]),
+        json.dumps({"table": "inat_posts", "row": {"encounter_id": "v3", "observation_id": "not a number"}}),
+        json.dumps({"table": "inat_posts", "row": "odd"}),
+        json.dumps({"set_aside_at": "2026-12-13T15:21:22+00:00", "table": "inat_posts", "row": good}),
+    ]) + "\n")
+    service = posting(tmp_path, Recorder(UPLOADS))  # starts
+    with service.database.connection() as connection:
+        rows = [dict(r) for r in connection.execute("SELECT * FROM inat_posts_earlier")]
+    assert [(r["encounter_id"], r["observation_id"]) for r in rows] == [("v2", 5)]
+    assert json.loads(rows[0]["payload"]) == {"photos": 0, "sound": True}  # written as JSON text
+
+def test_an_earlier_post_time_without_a_zone_counts_as_cannot_tell(tmp_path: Path) -> None:
+    mock, service = _posted_once(tmp_path, {"total_results": 0, "results": []})
+    with service.database.connection() as connection:
+        connection.execute("UPDATE inat_posts SET posted_at=?", ("2026-11-16T01:00:00",))
+    assert service.earlier_state("v1") == "unknown"
+
+def _described(tmp_path: Path, *, sound: bool, status: str = "correct", seconds: float = 9,
+               weather: dict[str, Any] | None = None, note: str = DEFAULT_NOTE) -> str:
+    from types import SimpleNamespace
+
+    from app.services.inaturalist import Visit
+
+    env = SimpleNamespace(**{"temperature_c": None, "humidity_percent": None, "pressure_hpa": None,
+                             "surface_wet": None, **(weather or {})})
+    record: Any = SimpleNamespace(environment=env)
+    visit = Visit("v", "node-a", [] if sound else [record], status, "Circaetus gallicus", None, None,
+                  int(seconds * 1000), calls=[record] if sound else [])
+    return posting(tmp_path, Recorder(UPLOADS)).description(visit, note)
+
+
+WEATHER = {"temperature_c": 23.8, "humidity_percent": 56, "pressure_hpa": 973, "surface_wet": False}
+LINKS = "About FALCON: https://mhtr.in/falcon/\nSource code: https://github.com/vinaychittora/FALCON"
+
+
+def test_the_description_of_a_checked_sound_visit_reads_in_four_paragraphs(tmp_path: Path) -> None:
+    assert _described(tmp_path, sound=True, weather=WEATHER) == (
+        "Recorded by FALCON, an experimental open-source wildlife station at a garden water bowl in my backyard."
+        "\n\nIdentification: suggested by BirdNET from the station's microphone and checked by me in FALCON's"
+        " review. Please confirm or correct it."
+        "\n\nCalling for 9 s · 23.8 °C · 56 % humidity · 973 hPa · dry"
+        "\n\n" + LINKS)
+
+
+def test_the_description_of_a_picture_visit_names_the_camera_model(tmp_path: Path) -> None:
+    text = _described(tmp_path, sound=False, seconds=125, weather={**WEATHER, "surface_wet": True})
+    assert text.startswith("Photographed by FALCON, an experimental open-source wildlife station")
+    assert "Identification: suggested by FALCON's camera model and checked by me in FALCON's review." in text
+    assert "\n\nVisit of 2 min 5 s · 23.8 °C · 56 % humidity · 973 hPa · wet (rain or dew)\n\n" in text
+
+
+@pytest.mark.parametrize("sound", [True, False])
+def test_a_corrected_visit_never_says_the_model_suggested_it(tmp_path: Path, sound: bool) -> None:
+    text = _described(tmp_path, sound=sound, status="corrected")
+    assert "\n\nIdentification: by me in FALCON's review. Please confirm or correct it.\n\n" in text
+    assert "suggested" not in text and "BirdNET" not in text and "camera model" not in text
+
+
+def test_missing_facts_are_left_out_and_the_length_stays(tmp_path: Path) -> None:
+    assert "\n\nCalling for 9 s\n\n" in _described(tmp_path, sound=True)
+    assert "\n\nVisit of 1 s · 56 % humidity\n\n" in _described(tmp_path, sound=False, seconds=0.2,
+                                                                 weather={"humidity_percent": 56})
+    assert _described(tmp_path, sound=True, note="  ").endswith("Calling for 9 s")  # no empty paragraph
+
+
+@pytest.mark.parametrize("sound", [True, False])
+@pytest.mark.parametrize("status", ["correct", "corrected"])
+def test_no_description_says_confirmed_by_me(tmp_path: Path, sound: bool, status: str) -> None:
+    text = _described(tmp_path, sound=sound, status=status, weather=WEATHER)
+    assert "confirmed by me" not in text.lower() and text.count("Please confirm or correct it.") == 1
+
+
+def test_a_stored_old_default_note_reads_as_the_new_one_and_his_own_note_stays(tmp_path: Path) -> None:
+    from app.services.inaturalist import OLD_DEFAULT_NOTE
+
+    settings = PostingSettings(tmp_path)
+    assert DEFAULT_NOTE == LINKS and "confirmed by me" not in DEFAULT_NOTE
+    settings.set_note(OLD_DEFAULT_NOTE)
+    stored = settings.path.read_bytes()
+    assert settings.read()["note"] == DEFAULT_NOTE
+    assert settings.path.read_bytes() == stored  # the owner's file is not rewritten
+    settings.set_note("Seen from my kitchen window.")
+    assert settings.read()["note"] == "Seen from my kitchen window."

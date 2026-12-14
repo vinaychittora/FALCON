@@ -56,6 +56,57 @@ def test_ip_camera_without_a_saved_camera_is_explained(tmp_path):
         store.update("falcon-node", video_source="usb")
 
 
+class Client:
+    def __init__(self, calls):
+        self.calls = calls
+
+    def stream(self, action):
+        self.calls.append(action)
+
+
+def observed(tmp_path, source):
+    nodes, store = manager(tmp_path)
+    store.cameras.save(CameraProfileWrite(
+        name="Backyard", url=SecretStr("rtsps://camera.test:554/video/live?channel=1&subtype=0"),
+        username=SecretStr("admin"), password=SecretStr("p@ss:w/rd#?%+ x"),
+    ))
+    store.update("falcon-node", video_source=source)
+    calls = []
+    nodes.client = lambda node_id: Client(calls)
+    nodes.observing = "falcon-node"
+    status = {**STATUS, "stream": {**STATUS["stream"], "night": {"mode": "auto", "applied_by": "falcon"}}}
+    nodes._snapshots["falcon-node"] = type("S", (), {"status": status})()  # noqa: SLF001
+    nodes.live_request("falcon-node", AnalysisSettings(), STATUS)
+    return nodes, store, calls
+
+
+def test_node_camera_keeps_its_self_heal_and_night_picture(tmp_path):
+    nodes, _, calls = observed(tmp_path, "node")
+    assert nodes.observed_picture_from_node() is True
+    assert nodes.night_mode() == "auto"
+    assert nodes.restart_observed_camera() is True and calls == ["restart_camera"]
+
+
+def test_ip_camera_picture_is_never_treated_as_the_node_webcam(tmp_path):
+    nodes, _, calls = observed(tmp_path, "ip")
+    assert nodes.observed_picture_from_node() is False
+    assert nodes.night_mode() is None  # no FALCON night processing on the camera's frames
+    assert nodes.restart_observed_camera() is False and calls == []  # the node's camera is not restarted
+
+
+def test_switching_the_setting_does_not_change_the_running_session(tmp_path):
+    nodes, store, _ = observed(tmp_path, "ip")
+    store.update("falcon-node", video_source="node")  # takes effect at the next start
+    assert nodes.observed_picture_from_node() is False and nodes.restart_observed_camera() is False
+    nodes.live_request("falcon-node", AnalysisSettings(), STATUS)
+    assert nodes.observed_picture_from_node() is True
+
+
+def test_nothing_observed_through_a_node_is_not_a_node_picture(tmp_path):
+    nodes, _ = manager(tmp_path)
+    assert nodes.observed_picture_from_node() is False and nodes.restart_observed_camera() is False
+
+
 def test_reader_opens_sound_from_the_node_and_picture_from_the_camera():
     opened = []
 
