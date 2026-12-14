@@ -1,0 +1,124 @@
+{
+  "version": "v1.0.0",
+  "entity": {
+    "type": "individual",
+    "role": "owner",
+    "name": "Vinay Chittora",
+    "email": "vinay.chittora@gmail.com",
+    "description": "I am a software engineer by profession. For the last year I have been moving towards full-time conservation work. I have long been interested in nature and birdwatching, and in learning about the wildlife and ecosystems around Kota, Rajasthan, where I live. I now work part time to pay my bills and spend the rest of my time surveying and documenting the wildlife of my area. FALCON is the open-source tool I built for that work.",
+    "webpageUrl": {
+      "url": "https://github.com/vinaychittora"
+    }
+  },
+  "projects": [
+    {
+      "guid": "falcon",
+      "name": "FALCON",
+      "description": "FALCON (Field Acoustic, Lens & Climate Observation Node) is an open-source wildlife monitoring station that anyone can build. A sensor node, a Raspberry Pi with a camera, a microphone, a weather sensor and a rain plate, streams to a computer that finds animals in the video, suggests the species, names bird calls with BirdNET, records each visit and notes the weather. A person reviews every record in a web page and exports a dataset in the Camtrap DP standard for researchers. Everything runs on the user's own hardware; nothing goes to a cloud service unless the user posts a record to iNaturalist. Results from one node in a backyard in Kota, Rajasthan, 7 to 24 November 2026: 34 species verified by a person (15 seen on camera, 19 heard only), 385 camera visits and 641 sound records; BirdNET named the bird right in 616 of the 641 sound records. Version 2.1 was released on 14 December 2026. Photos, the species list and the build: https://mhtr.in/falcon/ . Discussion with other practitioners on WILDLABS: https://wildlabs.net/en/discussion/falcon-open-source-camera-sound-weather-node-34-species-backyard-rajasthan",
+      "webpageUrl": {
+        "url": "https://github.com/vinaychittora/FALCON"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/vinaychittora/FALCON"
+      },
+      "licenses": [
+        "spdx:AGPL-3.0-only"
+      ],
+      "tags": [
+        "wildlife-monitoring",
+        "conservation",
+        "bioacoustics",
+        "camera-trap",
+        "birds",
+        "biodiversity",
+        "raspberry-pi",
+        "open-hardware",
+        "citizen-science",
+        "india"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "bank-transfer",
+        "type": "bank",
+        "address": "",
+        "description": "Bank transfer in INR to my bank account in India. Account details on request by email."
+      },
+      {
+        "guid": "github-sponsors",
+        "type": "payment-provider",
+        "address": "https://github.com/sponsors/vinaychittora",
+        "description": "GitHub Sponsors, monthly or one-time."
+      },
+      {
+        "guid": "buy-me-a-coffee",
+        "type": "payment-provider",
+        "address": "https://buymeacoffee.com/caneandcamera",
+        "description": "Buy Me a Coffee, small one-time support. Please write FALCON in the message."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "m1-field-unit-design",
+        "status": "active",
+        "name": "Milestone 1 (months 1 to 3): one-cable field unit with a 3D-printed enclosure",
+        "description": "Design FALCON as a single outdoor unit fed by one PoE cable: camera, microphone, weather sensors and Raspberry Pi in a 3D-printed enclosure with printed mounts. Build the first unit and test it outdoors. Publish the printable files, the parts list and a build guide in the repository. Budget: first unit INR 30,000, 3D printing of prototypes INR 35,000, my time INR 90,000. One public update in the quarter.",
+        "amount": 155000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      },
+      {
+        "guid": "m2-three-test-units",
+        "status": "active",
+        "name": "Milestone 2 (months 4 to 6): three test units in the field",
+        "description": "Build two more units and place all three with nature groups or researchers outside my home. Each partner runs FALCON on their own computer. Installation without the command line: plug in, open a web page, start. Budget: two units INR 60,000, printed enclosures and mounts for the three units INR 15,000, my time INR 90,000. One public update or session in the quarter.",
+        "amount": 165000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      },
+      {
+        "guid": "m3-fixes-and-guides",
+        "status": "active",
+        "name": "Milestone 3 (months 7 to 9): fixes from field use, guides in English and Hindi",
+        "description": "Fix what the testers report, in the hardware and in the software. Write the installation guide and the user guide in English and Hindi. Publish a summary of what the three units recorded, with the partners' consent. Budget: my time INR 90,000. One public update or session in the quarter.",
+        "amount": 90000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      },
+      {
+        "guid": "m4-public-release",
+        "status": "active",
+        "name": "Milestone 4 (months 10 to 12): public release of the field-ready FALCON",
+        "description": "Release the field-ready version: software, printable enclosure and mount files, parts list and guides, so that anyone can build or copy a unit. Publish a report of the year: what worked, what failed and the real cost per unit. Budget: my time INR 90,000. One public session or write-up in the quarter.",
+        "amount": 90000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      }
+    ],
+    "history": [
+      {
+        "year": 2026,
+        "income": 19100,
+        "expenses": 10800,
+        "taxes": 0,
+        "currency": "INR",
+        "description": "About INR 19,100 from five individual supporters. About INR 10,800 of it bought the camera, microphone and PoE extender of the second build. No grant so far."
+      }
+    ]
+  }
+}
+ 
