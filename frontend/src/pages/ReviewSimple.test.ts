@@ -11,16 +11,15 @@ import {
   withDecision,
   type Encounter,
 } from "../api/encounters";
-import { actionFor } from "../ui/EncounterCard";
 import { keepDecided } from "./ReviewPage";
 
 const card = (id: string, status = "unreviewed") =>
   ({ encounter_id: id, review_status: status }) as unknown as Encounter;
 
 describe("simplified review", () => {
-  it("offers four statuses, Hidden (24 Nov) and All, and All includes discarded", () => {
+  it("offers four statuses, Hidden (24 Nov), Verified + unreviewed (12 Dec) and All, and All includes discarded", () => {
     expect(STATUS_FILTERS.map(([, label]) => label)).toEqual([
-      "To review", "Hidden", "Confirmed", "Unsure", "Discarded", "All",
+      "To review", "Hidden", "Confirmed", "Verified + unreviewed", "Unsure", "Discarded", "All",
     ]);
     expect(encounterQuery({ scope: "live", include_discarded: true })).toContain(
       "include_discarded=true",
@@ -28,10 +27,8 @@ describe("simplified review", () => {
   });
 
   it("shows old not-an-animal records as Discarded and corrected as confirmed", () => {
-    expect(actionFor("false_positive")).toBe("discarded");
     expect(STATUS_LABELS.false_positive.label).toBe("Discarded");
     expect(STATUS_LABELS.corrected.label).toMatch(/^Confirmed/);
-    expect(actionFor("unreviewed")).toBeNull();
   });
 
   it("keeps a decided card in place after the list refreshes", () => {

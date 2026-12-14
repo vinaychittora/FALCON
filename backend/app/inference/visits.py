@@ -7,8 +7,10 @@
 Everything the detector finds is a silent *candidate*. A candidate becomes a *visit*
 when it has 2 frames and moved (half its size from its first box, a full-size step,
 or in over an edge) or by *identity*: 5 qualifying frames of one species over 5 s,
-that species top-1 in half the classified frames. Identity works anywhere, also at a
-scenery spot, so a still cat at the bowl is recorded; the bowl itself never passes.
+that species top-1 in half the classified frames. A frame whose box is still on a
+scenery spot (IoU 0.75 or more) never counts towards identity, so the bowl or a bush
+never passes however sure its name; a cat in the bowl has its own box and is recorded.
+At a "maybe animal" spot identity counts as before.
 
 A *position* that keeps being detected without moving (6 hits over 3 minutes) becomes
 a *spot*. At a spot, boxes of an unpromoted track are *hits*: counted, never recorded,
@@ -19,7 +21,8 @@ or more forming frames qualified, for 6 hours).
 Closing: a visit ends 10 s after its last box (DROPOUT); a promoted visit still for
 3 minutes with no qualifying frame closes (AUTOCLOSE_STILL) and its place is learned;
 on shutdown open visits close (RESTART). A new track whose first box overlaps the last
-box of a visit closed by DROPOUT/RESTART under 120 s ago continues that visit.
+box of a visit closed by DROPOUT/RESTART under 120 s ago continues that visit, unless
+that first box is on a spot.
 Hidden reasons at close: GLIMPSE (1 recorded frame), STILL (never promoted),
 UNIDENTIFIED (median frame names 3 or more animal groups), SMALL (largest box below
 0.002 of the picture). An open unpromoted candidate is hidden as CANDIDATE.
@@ -36,6 +39,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from app.inference.area import WHOLE, area_share, in_area
 from app.inference.motion import iou
 
 BBox = tuple[float, float, float, float]
@@ -53,6 +57,7 @@ MAX_SPOTS = 50
 EDGE = 0.10
 SMALL_AREA = 0.002
 IDENTITY_FRAMES, IDENTITY_SPAN = 5, 5.0
+IDENTITY_OFF_IOU = 0.75  # a frame counts towards identity only off every scenery spot
 
 
 def size(box: BBox) -> float:
@@ -162,7 +167,10 @@ class Closed:
 
 class VisitEngine:
     def __init__(self, *, still_minutes: float = 3.0, scenery_hours: float = 48.0,
-                 similarity: float = 0.45, gap: float = 0.02):
+                 similarity: float = 0.45, gap: float = 0.02, area: BBox = WHOLE):
+        # EDGE and SMALL are measured against this (see inference/area.py); spots,
+        # shifts and overlaps are unchanged by it (they do not depend on the scale).
+        self.area = area
         self.still_seconds = still_minutes * 60
         self.scenery_seconds = scenery_hours * 3600
         self.similarity, self.gap = similarity, gap
@@ -261,19 +269,21 @@ class VisitEngine:
             state.classified += 1
             state.top1[top[0][0]] = state.top1.get(top[0][0], 0) + 1
             if species is not None:
-                state.qualifying.setdefault(species, []).append(t)
+                if not self._on_scenery(box):
+                    state.qualifying.setdefault(species, []).append(t)
                 state.last_qualifying_t = t
         # Motion since the first box, single steps, and entry over an edge.
         step = shift(state.last_box, box)
         state.max_shift = max(state.max_shift, shift(state.first_box, box))
-        if edge_distance(state.first_box) <= EDGE and edge_distance(box) - edge_distance(state.first_box) >= size(state.first_box):
+        first, local = in_area(state.first_box, self.area), in_area(box, self.area)
+        if edge_distance(first) <= EDGE and edge_distance(local) - edge_distance(first) >= size(first):
             state.edge_entry = True
         if shift(state.anchor_box, box) >= 0.5:
             state.anchor_box, state.anchor_t = box, t
         moved = state.max_shift >= 0.5 or step >= 1.0 or state.edge_entry
         strong = state.max_shift >= 1.0 or state.edge_entry
         state.last_box, state.last_t = box, t
-        state.largest_area = max(state.largest_area, (box[2] - box[0]) * (box[3] - box[1]))
+        state.largest_area = max(state.largest_area, area_share(box, self.area))
         spot = None if state.promoted else self.spot_for(box)
         promoted_now = None
         if not state.promoted:
@@ -304,6 +314,12 @@ class VisitEngine:
         return Decision("record", state.visit_id, promoted_now=promoted_now, spot_id=state.spot_id,
                         state="visit" if state.promoted else "candidate")
 
+    def _on_scenery(self, box: BBox) -> bool:
+        """A box still on a scenery spot (IoU >= IDENTITY_OFF_IOU): its frame does not count
+        towards identity (12 Dec: a bush and a dark patch were named civet and hedgehog)."""
+        return any(iou(box, tuple(s.box)) >= IDENTITY_OFF_IOU  # type: ignore[arg-type]
+                   for s in self.spots if s.kind == "scenery" and not s.stale)
+
     def _identity(self, state: VisitState) -> bool:
         if not state.qualifying or not state.classified:
             return False
@@ -312,10 +328,14 @@ class VisitEngine:
                 and state.top1.get(species, 0) * 2 >= state.classified)
 
     def _start(self, track: str, box: BBox, t: float, visit_id: str) -> VisitState:
-        # Continue a visit that dropped out or was cut by a restart a moment ago.
+        # Continue a visit that dropped out or was cut by a restart a moment ago. A track
+        # whose first box is on a spot never continues one, promoted or not: it starts as a
+        # candidate there, so its boxes are hits until it moves strongly or is identified
+        # (12 Dec: one false move made a visit at a bush, then 16 later bush boxes each
+        # continued it and were recorded).
         for closed_t, reason, last_box, old in self.recent:
             if reason in {"DROPOUT", "RESTART"} and t - closed_t <= CONTINUE_SECONDS and iou(box, last_box) >= CONTINUE_IOU:
-                if self.spot_for(box) is not None and not old.promoted:
+                if self.spot_for(box) is not None:
                     continue
                 self.recent.remove((closed_t, reason, last_box, old))
                 old.track, old.last_box, old.last_t = track, box, t
@@ -366,13 +386,6 @@ class VisitEngine:
         if state.groups and sorted(state.groups)[len(state.groups) // 2] >= 3:
             return "UNIDENTIFIED"
         return None
-
-    def visit_hidden(self, track: str) -> str | None:
-        """Hidden reason of an open visit (CANDIDATE until promoted)."""
-        state = self.open.get(track)
-        if state is None:
-            return None
-        return "CANDIDATE" if not state.promoted else None
 
     # ------------------------------------------------------------------ persistence
     def save(self, path: Path, t: float) -> None:

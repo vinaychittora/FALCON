@@ -10,5 +10,5 @@ inference node uses to read status, change settings and collect readings.
 Standard library only, so it runs on the system Python of Raspberry Pi OS.
 """
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 API_VERSION = 1

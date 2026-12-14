@@ -44,17 +44,6 @@ export interface Encounter {
   hidden_reason?: string | null;
 }
 
-/** One line linking what was seen and heard at the same time, or "". */
-export function crossLink(encounter: Encounter): string {
-  if (encounter.modality === "visual" && encounter.heard?.length)
-    return `Heard at the same time: ${encounter.heard
-      .map((h) => `${h.name} ${Math.round(h.confidence * 100)} %`)
-      .join(", ")}`;
-  if (encounter.modality === "audio" && encounter.seen?.length)
-    return `Seen at the same time: ${encounter.seen.join(", ")}`;
-  return "";
-}
-
 export interface EncounterPage {
   encounters: Encounter[];
   total: number;
@@ -75,6 +64,10 @@ export interface EncounterFilters {
   modality?: string;
   captured_from?: string | null;
   captured_to?: string | null;
+  /** A relative range by name (24h, 7d, 30d), in place of captured_from. */
+  period?: "24h" | "7d" | "30d";
+  /** Exact scientific name of each visit's final identity (the Summary's species rows). */
+  species?: string;
   min_score?: number | null;
   /** Hide visits with no species and no group yet, and unreviewed people or vehicles. */
   resolved_only?: boolean;
@@ -103,6 +96,8 @@ export function encounterQuery(filters: EncounterFilters): string {
     ["modality", filters.modality],
     ["captured_from", filters.captured_from],
     ["captured_to", filters.captured_to],
+    ["period", filters.period],
+    ["species", filters.species],
     ["min_score", filters.min_score],
     ["resolved_only", filters.resolved_only ? "true" : undefined],
     ["order", filters.order],
@@ -182,6 +177,8 @@ export const STATUS_FILTERS: [string, string][] = [
   // Unreviewed records FALCON hid by itself: what "Show hidden" adds to To review.
   ["hidden", "Hidden"],
   ["confirmed", "Confirmed"],
+  // The Summary's "Verified + unreviewed": every visit it counts there (same test).
+  ["counted", "Verified + unreviewed"],
   ["unknown", "Unsure"],
   ["discarded", "Discarded"],
   ["", "All"],
@@ -286,13 +283,6 @@ export function withDecision(
   } as Encounter;
 }
 
-export function canConfirm(event: Detection): boolean {
-  if (unidentifiedSound(event)) return false;
-  return (
-    event.modality === "audio" || event.classification.status === "candidate"
-  );
-}
-
 export function encounterNames(
   event: Detection,
   taxa?: TaxonNameIndex,
@@ -313,25 +303,6 @@ export function encounterNames(
       ? event.classification.scientific_name
       : event.scientific_name;
   return { primary, scientific: scientificSubtitle(primary, scientific) };
-}
-
-export function scoreSummary(event: Detection): {
-  value: number | null;
-  label: string;
-} {
-  if (event.modality === "audio")
-    return {
-      value: event.confidence,
-      label: `BirdNET confidence ${event.confidence.toFixed(2)}`,
-    };
-  const score = event.classification.score;
-  return {
-    value: score,
-    label:
-      score === null
-        ? "No species score"
-        : `Visual similarity ${score.toFixed(2)} (not a probability)`,
-  };
 }
 
 export const thumbnailUrl = (eventId: string) =>

@@ -274,7 +274,7 @@ class RemoteAccessMiddleware:
         if authority is None:
             return False
         path = scope.get("path", "")
-        if scope["type"] == "http" and path == LOGIN_PATH:
+        if scope["type"] == "http" and path in (LOGIN_PATH, LOGIN_PATH + "/status"):
             await lan_login(lan, scope, receive, send, authority)
             return True
         if signed_in(lan, headers) and same_site(headers, authority):

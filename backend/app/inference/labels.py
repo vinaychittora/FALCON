@@ -5,6 +5,7 @@
 import numpy as np
 from numpy.typing import NDArray
 
+from app.inference.area import area_share, rule_area
 from app.inference.classifier_models import classifier_specs
 from app.schemas import AnalysisSettings, Candidate, Classification, ModelEvidence
 from app.taxonomy.domestic import is_domestic
@@ -61,22 +62,6 @@ def genus_of(scientific_name: str | None) -> str | None:
         return None
     first = scientific_name.strip().split(" ")[0]
     return first if first and first[0].isupper() else None
-
-
-def either_label(names: list[str]) -> str:
-    """"Indian or Mangrove Pitta" when the names share their last word, else "A or B"."""
-    names = [name for name in names if name]
-    if not names:
-        return ""
-    if len(names) == 1:
-        return names[0]
-    shown = names[:3]
-    words = [name.split(" ") for name in shown]
-    shared = words[0][-1] if all(len(w) > 1 and w[-1] == words[0][-1] for w in words) else None
-    if shared:
-        heads = [" ".join(w[:-1]) for w in words]
-        return ", ".join(heads[:-1]) + f" or {heads[-1]} {shared}"
-    return ", ".join(shown[:-1]) + f" or {shown[-1]}"
 
 
 def _display_name(candidate: Candidate) -> str:
@@ -203,7 +188,8 @@ def visit_classification(
     remount made half-frame "cats"; no animal at the bowl fills a third of the view."""
     result = _visit_classification(frames, latest, config)
     if boxes and result.certainty == "likely":
-        areas = sorted((b[2] - b[0]) * (b[3] - b[1]) for b in boxes)
+        area = rule_area(config.roi)  # the detection area when it is clearly smaller (area.py)
+        areas = sorted(area_share(b, area) for b in boxes)
         reason = (
             "SIZE (median): the box covers more than 30 % of the picture" if areas[len(areas) // 2] > SIZE_HOLD
             else "SIZE (largest): a box covered more than 60 % of the picture" if areas[-1] > SIZE_HOLD_LARGEST

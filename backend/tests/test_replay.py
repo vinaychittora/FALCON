@@ -2,7 +2,9 @@
 # This program is free software: you can redistribute it and/or modify it under the terms of the
 # GNU Affero General Public License as published by the Free Software Foundation, version 3 of
 # the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
-from app.research.replay import BaselineEngine, Obs, fb_checks, run
+import json
+
+from app.research.replay import BaselineEngine, Obs, Phase1Engine, box_log, fb_checks, run
 from app.schemas import AnalysisSettings
 
 CONFIG = AnalysisSettings(species_threshold=0.33, still_object_minutes=3)
@@ -37,3 +39,25 @@ def test_fb_checks_read_cat_hood_and_glimpses():
     assert results["23:42 animal: every box kept, hidden, no bell"]
     assert results["23:42 animal: no spot within 0.1 frame"]
     assert results["hood: 0 visits"]  # one-frame hood tracks are glimpses
+
+
+def test_box_log_skips_marker_lines(tmp_path):
+    lines = [
+        {"at": "2026-12-12T00:00:00+00:00", "event": "HOURLY", "hour": "2026-12-11T23:00"},
+        {"at": "2026-12-12T00:09:58+00:00", "event_id": "e1", "visit": "job:job-track-1",
+         "box": {"x": 0.3, "y": 0.4, "w": 0.1, "h": 0.1}, "detector": 0.6, "light": "infrared night",
+         "top10": [[1, "Civet", "Mammalia", 0.4]], "classified_now": True},
+        {"at": "2026-12-12T00:10:00+00:00", "event": "PAUSE"},
+    ]
+    (tmp_path / "boxes-2026-12-12.jsonl").write_text("\n".join(json.dumps(line) for line in lines))
+    (only,) = box_log("2026-12-12", tmp_path)
+    assert only.event_id == "e1" and only.track == "job-track-1" and only.light == "night"
+    assert only.box == (0.3, 0.4, 0.4, 0.5)
+
+
+def test_phase1_engine_keeps_each_box_decision():
+    stream = [obs(i * 0.5, (0.4 + i * 0.02, 0.5, 0.5 + i * 0.02, 0.6), CAT, "cat") for i in range(4)]
+    engine = Phase1Engine(CONFIG)
+    run(engine, stream, floor=0.5)
+    assert set(engine.decisions) == {o.event_id for o in stream}
+    assert {action for action, _ in engine.decisions.values()} == {"record"}

@@ -16,8 +16,8 @@ autoconnect off), so the node only needs permission to bring a connection up or 
 and to start or stop bluetooth.service. install.sh grants exactly that through polkit.
 """
 
-import logging
 import ipaddress
+import logging
 import shutil
 from typing import Any
 

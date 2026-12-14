@@ -234,7 +234,12 @@ function EvidenceBlock({ groups }: { groups: EvidenceGroup[] }) {
           )}
           {group.note && (
             <p className="rv-evidence-note">
-              <Icon name="check" size={15} /> {group.note}
+              {group.noteAgrees === false ? (
+                <span className="rv-note-mark" aria-hidden="true">·</span>
+              ) : (
+                <Icon name="check" size={15} />
+              )}{" "}
+              {group.note}
             </p>
           )}
         </section>

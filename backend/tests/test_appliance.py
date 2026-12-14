@@ -103,8 +103,10 @@ def test_startup_uses_saved_credentials_and_saved_analysis_configuration(tmp_pat
     assert restored._worker and restored._worker.is_alive()
     assert len(camera.requests) == 1
     assert camera.requests[0].password.get_secret_value() == "fixture-secret"
-    # The saved choices, with the rig's fixed tuning applied on load.
-    assert camera.requests[0].config == load_analysis_settings(service.settings)
+    # The saved choices, with the rig's fixed tuning applied on load, and the saved
+    # camera's own detection area (stored with its profile).
+    assert camera.requests[0].config == load_analysis_settings(service.settings).model_copy(
+        update={"roi": cameras.area(), "detector_size": cameras.detector_size()})
     assert not camera.requests[0].config.mask_people and not camera.requests[0].config.audio_enabled
     assert not camera.requests[0].save_profile
     public = restored.status().model_dump_json()
@@ -115,15 +117,29 @@ def test_startup_uses_saved_credentials_and_saved_analysis_configuration(tmp_pat
     assert not camera.stopped
 
 
-def test_terminal_camera_failure_retries_are_bounded(tmp_path: Path) -> None:
+def test_a_camera_that_never_connects_is_retried_with_growing_waits(tmp_path: Path) -> None:
     service, cameras, camera = setup(tmp_path, Camera("failed"))
     save(cameras)
+    service.retry_max_delay = 0.04
+    delays: list[float] = []
+    original = service._retry_seconds
+
+    def retry_seconds(failures: int) -> float:
+        delays.append(original(failures))
+        return delays[-1]
+
+    service._retry_seconds = retry_seconds
     service.configure(AppliancePreferences(auto_observe=True))
     service.startup()
-    wait_for(service, "failed")
+    deadline = time.monotonic() + 3
+    while len(camera.requests) < 6 and time.monotonic() < deadline:
+        time.sleep(0.005)
+    # No give-up after a few attempts: the camera may come up long after FALCON.
+    assert len(camera.requests) >= 6 and service.status().state in {"waiting", "starting"}
+    assert delays[:5] == [0.01, 0.02, 0.04, 0.04, 0.04]
+    service.shutdown()
     joined(service)
-    assert len(camera.requests) == 3
-    assert camera.stopped == ["session-1", "session-2", "session-3"]
+    assert len(camera.stopped) == len(camera.requests)
 
 
 @pytest.mark.parametrize("action", ["manual_stop", "disable", "shutdown"])
@@ -291,7 +307,7 @@ def test_startup_honors_camera_audio_preference_over_global_setting(
 
 
 @pytest.mark.parametrize("initially_live", [True, False])
-def test_authentication_failure_retries_only_after_a_long_delay(
+def test_authentication_failure_stops_without_trying_again(
     tmp_path: Path, initially_live: bool,
 ) -> None:
     service, cameras, camera = setup(tmp_path, Camera("live" if initially_live else "connecting"))
@@ -304,35 +320,12 @@ def test_authentication_failure_retries_only_after_a_long_delay(
     deadline = time.monotonic() + 3
     while "authentication failed" not in service.status().message and time.monotonic() < deadline:
         time.sleep(0.005)
+    joined(service)
     status = service.status()
-    assert status.state == "waiting" and "try again in 15 minutes" in status.message
+    assert status.state == "failed" and "Check the saved local account" in status.message
     time.sleep(0.1)
-    # No rapid retries that could lock the camera account.
+    # A rejected password is never tried again on its own (it could lock the account).
     assert len(camera.requests) == 1
-    service.shutdown()
-    joined(service)
-
-
-def test_authentication_failure_is_retried_after_the_configured_delay(tmp_path: Path) -> None:
-    settings = Settings(data_dir=tmp_path, model_dir=tmp_path / "models")
-    settings.prepare()
-    cameras = CameraStore(Database(tmp_path / "falcon.sqlite3"), tmp_path / "private" / "camera.key")
-    camera = Camera("connecting")
-    service = ApplianceService(
-        settings, cameras, camera, connect_timeout=0.02, retry_delay=0.01, auth_retry_seconds=0.05,
-    )
-    save(cameras)
-    service.configure(AppliancePreferences(auto_observe=True))
-    service.startup()
-    wait_for(service, "waiting")
-    camera.current.error = "Camera authentication failed."
-    camera.current.status = "failed"
-    deadline = time.monotonic() + 3
-    while len(camera.requests) < 2 and time.monotonic() < deadline:
-        time.sleep(0.005)
-    assert len(camera.requests) == 2
-    service.shutdown()
-    joined(service)
 
 
 def test_stalled_live_analysis_is_restarted(tmp_path: Path) -> None:
@@ -405,12 +398,11 @@ def test_reconnecting_camera_is_not_restarted_and_disable_preserves_it(tmp_path:
     assert not camera.stopped
 
 
-def test_brief_live_connections_keep_backoff_and_recover_beyond_startup_attempt_limit(
+def test_brief_live_connections_keep_backoff(
     tmp_path: Path,
 ) -> None:
     service, cameras, camera = setup(tmp_path)
     save(cameras)
-    service.attempts = 1
     service.retry_delay = 0.01
     service.retry_max_delay = 0.04
     delays: list[float] = []
@@ -439,7 +431,7 @@ def test_brief_live_connections_keep_backoff_and_recover_beyond_startup_attempt_
 def test_retry_delay_is_bounded_and_never_zero(tmp_path: Path) -> None:
     service, _, _ = setup(tmp_path)
     service.retry_delay = 5
-    assert [service._retry_seconds(count) for count in (1, 2, 3, 100_000)] == [5, 10, 20, 300]
+    assert [service._retry_seconds(count) for count in (1, 2, 3, 8, 100_000)] == [5, 10, 20, 640, 900]
     service.retry_delay = 0
     service.retry_max_delay = 0
     assert service._retry_seconds(1) > 0

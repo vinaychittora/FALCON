@@ -99,38 +99,6 @@ export const displayScientificName = (
         : event.scientific_name;
   return scientificSubtitle(displayLabel(event, taxa), scientific);
 };
-export function matchesObservation(
-  event: Detection,
-  query: string,
-  taxa?: TaxonNameIndex,
-) {
-  const names =
-    event.modality === "visual"
-      ? [
-          event.classification.scientific_name,
-          ...[
-            ...event.classification.top_k,
-            ...(event.classification.model_evidence ?? []).flatMap(
-              (model) => model.top_k,
-            ),
-          ].flatMap((candidate) => [
-            candidate.common_name,
-            candidate.scientific_name,
-          ]),
-        ]
-      : [event.scientific_name, event.common_name];
-  return [
-    displayLabel(event, taxa),
-    event.review.corrected_scientific_name,
-    event.modality,
-    event.review.status,
-    ...names,
-  ]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .includes(query.trim().toLowerCase());
-}
 export const formatTime = (ms: number) => {
   // Round the entire timestamp first so 59.96 seconds becomes 01:00.0.
   const tenths = Number.isFinite(ms) ? Math.max(0, Math.round(ms / 100)) : 0;

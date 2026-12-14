@@ -4,7 +4,7 @@
 # the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
 """Spec P2 cases: visits form from motion, time and identity; scenery is learned."""
 
-from app.inference.visits import VisitEngine
+from app.inference.visits import Spot, VisitEngine
 
 BOWL = (0.20, 0.61, 0.78, 1.0)
 BIRD = [(1, "Oriental Magpie-Robin", "Aves", 0.53), (2, "Indian Robin", "Aves", 0.47), (3, "x", "Aves", 0.44),
@@ -106,14 +106,35 @@ def test_u10_after_a_restart_the_bowl_is_a_hit_at_once_and_a_visit_continues(tmp
     assert closed.continuations == 1  # logged per visit for the night report
 
 
+CAT_OVER_BOWL = (0.30, 0.40, 0.70, 0.98)  # a cat sitting in the bowl: IoU about 0.5 with the spot
+
+
 def test_u13_identity_promotes_a_still_animal_at_the_spot_but_not_the_bowl():
     engine = VisitEngine()
     learn_bowl(engine)
+    results = [engine.observe("cat-at-bowl", CAT_OVER_BOWL, 700 + i, CAT_AT_SPOT) for i in range(6)]
+    assert [r.action for r in results] == ["record"] * 6
+    assert results[5].promoted_now == "IDENTITY"
+    bowl = [engine.observe("bowl-again", BOWL, 800 + i, BOWL_TOP) for i in range(6)]
+    assert all(r.action == "hit" for r in bowl)
+
+
+def test_d_a_box_on_a_scenery_spot_is_never_identified_however_sure_the_name():
+    # 12 Dec: a bush and a dark patch, both scenery spots, were named civet and hedgehog
+    # at Likely while their boxes never left the spot.
+    engine = VisitEngine()
+    learn_bowl(engine)
+    results = [engine.observe("named-bowl", jitter(BOWL, i), 700 + i, CAT_AT_SPOT) for i in range(12)]
+    assert all(r.action == "hit" for r in results)
+    assert "named-bowl" in engine.open and engine.open["named-bowl"].promoted is None
+
+
+def test_d_identity_at_a_maybe_animal_spot_is_kept():
+    engine = VisitEngine()
+    engine.spots.append(Spot(1, list(BOWL), "maybe animal", 0.0, 600.0))  # forming frames qualified
     results = [engine.observe("cat-at-bowl", BOWL, 700 + i, CAT_AT_SPOT) for i in range(6)]
     assert [r.action for r in results[:5]] == ["hit"] * 5
     assert results[5].promoted_now == "IDENTITY_AT_SPOT" and results[5].action == "record"
-    bowl = [engine.observe("bowl-again", BOWL, 800 + i, BOWL_TOP) for i in range(6)]
-    assert all(r.action == "hit" for r in bowl)
 
 
 def test_u14_spots_are_forgotten_after_two_days_unless_hit():
@@ -150,3 +171,41 @@ def test_glimpse_and_unidentified_hidden_reasons():
     engine.observe("u", (0.25, 0.5, 0.35, 0.6), 20.5, BOWL_TOP)
     (moved,) = engine.close_all(21.0)
     assert moved.promoted == "MOTION" and moved.hidden == "UNIDENTIFIED"
+
+
+ABOVE_BOWL = (0.20, 0.10, 0.78, 0.49)  # one bowl height above the bowl spot
+
+
+def visit_that_ends_on_the_bowl(engine: VisitEngine, t: float) -> None:
+    """A track moves onto the bowl spot from above (a strong move), then drops out."""
+    engine.observe("onto", ABOVE_BOWL, t, BOWL_TOP)
+    assert engine.observe("onto", BOWL, t + 0.5, BOWL_TOP).promoted_now == "MOTION"
+    (closed,) = engine.tick(t + 11)
+    assert closed.reason == "DROPOUT"
+
+
+def test_a_new_track_on_a_spot_does_not_continue_a_promoted_visit():
+    engine = VisitEngine()
+    learn_bowl(engine)
+    visit_that_ends_on_the_bowl(engine, 700.0)
+    later = [engine.observe(f"bowl-pop{i}", jitter(BOWL, i), 720.0 + 20 * i, BOWL_TOP, "night") for i in range(4)]
+    assert all(d.action == "hit" for d in later)  # counted at the spot, never recorded
+    assert all(d.visit_id != "onto" for d in later)
+
+
+def test_an_animal_starting_on_a_spot_is_recorded_once_it_moves_a_body_length():
+    engine = VisitEngine()
+    learn_bowl(engine)
+    visit_that_ends_on_the_bowl(engine, 700.0)
+    assert engine.observe("cat", BOWL, 720.0, CAT_AT_SPOT).action == "hit"
+    assert engine.observe("cat", ABOVE_BOWL, 720.5, CAT_AT_SPOT).promoted_now == "MOTION"
+
+
+def test_a_new_track_off_any_spot_still_continues_a_visit_after_a_dropout():
+    engine = VisitEngine()
+    learn_bowl(engine)
+    engine.observe("cat", (0.30, 0.30, 0.45, 0.50), 700.0, CAT_AT_SPOT)
+    assert engine.observe("cat", (0.40, 0.30, 0.55, 0.50), 700.5, CAT_AT_SPOT).promoted_now == "MOTION"
+    engine.tick(711.0)
+    again = engine.observe("cat-new", (0.42, 0.31, 0.57, 0.51), 720.0, CAT_AT_SPOT)
+    assert again.visit_id == "cat" and again.state == "visit"

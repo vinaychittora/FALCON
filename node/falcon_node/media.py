@@ -127,10 +127,20 @@ class CameraSettings:
         return asdict(self)
 
 
+# A USB microphone's capture volume when none was chosen for it. Measured 10 Dec 2026 on
+# rig 2 (USB lavalier, 31b2:0011, control "Mic" 0-100 = -52 to -2 dB, 0.5 dB a step): at
+# 100 it was about 8 dB louder than the audio HAT at its gain 21; 84 (-10 dB) matches the
+# HAT's ambient level, with the loudest sound still about 28 dB below clipping.
+USB_DEFAULT_GAIN = 84
+
+
 @dataclass(frozen=True)
 class MicrophoneSettings:
     audio_channel: str = "average"
+    # The audio HAT's gain (the setting predates other microphones, so the name stays).
     audio_gain_percent: int | None = None
+    # A USB microphone's gain; None: USB_DEFAULT_GAIN.
+    usb_gain_percent: int | None = None
 
     def updated(self, changes: dict[str, Any]) -> "MicrophoneSettings":
         values: dict[str, Any] = {}
@@ -138,13 +148,22 @@ class MicrophoneSettings:
             if name == "audio_channel":
                 if value not in CHOICES[name]:
                     raise ValueError("audio_channel must be average, left or right")
-            elif name == "audio_gain_percent":
+            elif name in {"audio_gain_percent", "usb_gain_percent"}:
                 if value is not None and (isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 100):
                     raise ValueError("audio_gain_percent must be a whole number from 0 to 100")
             else:
                 raise ValueError(f"Unknown microphone setting: {name}")
             values[name] = value
         return replace(self, **values)
+
+    def gain_for(self, microphone: "Microphone") -> int | None:
+        """The gain that applies to this microphone (None: leave the mixer as it is)."""
+        if microphone.kind == "usb":
+            return self.usb_gain_percent if self.usb_gain_percent is not None else USB_DEFAULT_GAIN
+        return self.audio_gain_percent
+
+    def gain_field(self, microphone: "Microphone | None") -> str:
+        return "usb_gain_percent" if microphone is not None and microphone.kind == "usb" else "audio_gain_percent"
 
 
 @dataclass(frozen=True)
@@ -162,6 +181,7 @@ class Microphone:
     card: str
     description: str
     channels: int = 2
+    kind: str = "other"  # hat (the DA7212 audio HAT, card "Zero") | usb | other
 
 
 def rpicam_binary() -> str | None:
@@ -345,8 +365,24 @@ def capture_cards() -> list[tuple[str, str]]:
     return cards
 
 
-def detect_microphone(spec: str, channels: int = 2) -> Microphone | None:
-    """spec: auto | alsa:<device> | off. The DA7212 audio HAT appears as card "Zero"."""
+def usb_card(card: str) -> bool:
+    """ALSA lists a USB audio device's vendor:product id for it."""
+    return Path(f"/proc/asound/{card}/usbid").exists()
+
+
+def microphone_kind(card: str, description: str, is_usb: Any = usb_card) -> str:
+    if card == "Zero":
+        return "hat"
+    return "usb" if is_usb(card) or "usb" in description.lower() else "other"
+
+
+def detect_microphone(spec: str, channels: int = 2, is_usb: Any = usb_card) -> Microphone | None:
+    """spec: auto | alsa:<device> | off. The DA7212 audio HAT appears as card "Zero".
+
+    auto (10 Dec 2026): a USB microphone when one is plugged in, otherwise the audio HAT,
+    otherwise the first capture device. Always addressed by card id, never by number
+    (numbers change when a USB device comes or goes). channels (MICROPHONE_CHANNELS)
+    applies to the HAT and others; a USB microphone is captured as the mono it is."""
     spec = spec.strip()
     lowered = spec.lower()
     if lowered in {"off", "none", ""}:
@@ -354,16 +390,35 @@ def detect_microphone(spec: str, channels: int = 2) -> Microphone | None:
     if lowered.startswith("alsa:"):
         device = spec.split(":", 1)[1]
         card = re.search(r"CARD=([^,]+)", device)
-        return Microphone(device, card.group(1) if card else device, device, channels)
+        name = card.group(1) if card else device
+        return Microphone(device, name, device, channels, microphone_kind(name, "", is_usb))
     cards = capture_cards()
     if not cards:
         return None
-    # Prefer the audio HAT, then any USB microphone, then the first capture device.
-    cards.sort(key=lambda item: (item[0].split("|")[0] != "Zero", "usb" not in item[1].lower()))
-    card_id, description = cards[0]
-    card, device = card_id.split("|")
-    label = "DA7212 audio HAT" if card == "Zero" else description
-    return Microphone(f"plughw:CARD={card},DEV={device}", card, label, channels)
+    order = {"usb": 0, "hat": 1, "other": 2}
+    found = []
+    for card_id, description in cards:
+        card, device = card_id.split("|")
+        found.append((order[microphone_kind(card, description, is_usb)], card, device, description))
+    found.sort(key=lambda item: item[0])
+    _, card, device, description = found[0]
+    kind = microphone_kind(card, description, is_usb)
+    label = "DA7212 audio HAT" if kind == "hat" else description
+    return Microphone(f"plughw:CARD={card},DEV={device}", card, label, 1 if kind == "usb" else channels, kind)
+
+
+def capture_control(card: str) -> str | None:
+    """The first mixer control of a card that has a capture volume (a USB microphone's
+    is usually "Mic"), from `amixer scontents`."""
+    listing = run(["amixer", "-c", card, "scontents"])
+    name = None
+    for line in (listing.stdout if listing else "").splitlines():
+        match = re.match(r"Simple mixer control '([^']+)',\d+", line)
+        if match:
+            name = match.group(1)
+        elif name and line.strip().startswith("Capabilities:") and "cvolume" in line.split():
+            return name
+    return None
 
 
 CONTROL_SPEC = re.compile(r"^[a-z_]{1,40}=-?\d{1,6}(,[a-z_]{1,40}=-?\d{1,6}){0,15}$")
@@ -389,19 +444,26 @@ def apply_camera_controls(camera: Camera | None, controls: str) -> bool:
 
 
 def apply_mixer(microphone: Microphone, settings: MicrophoneSettings, state_file: Path | None) -> None:
-    """Restore the audio HAT mixer (onboard microphone on) and the optional capture gain."""
+    """Restore the audio HAT mixer (onboard microphone on), or switch a USB microphone's
+    capture on; then the capture gain for this kind of microphone."""
     if microphone.card == "Zero" and state_file and state_file.exists():
         result = run(["alsactl", "--file", str(state_file), "restore", "Zero"], timeout=10)
         if result is None or result.returncode not in (0, 99):
             log.warning("Audio HAT mixer settings could not be restored")
-    if settings.audio_gain_percent is not None:
-        apply_gain(microphone, settings.audio_gain_percent)
+    gain = settings.gain_for(microphone)
+    if gain is not None and not apply_gain(microphone, gain):
+        log.warning("The capture gain of %s could not be set", microphone.description)
 
 
 def apply_gain(microphone: Microphone, percent: int) -> bool:
-    """Set the capture gain now; the running stream picks it up without a restart."""
-    control = "Mixin PGA" if microphone.card == "Zero" else "Capture"
-    result = run(["amixer", "-q", "-c", microphone.card, "sset", control, f"{percent}%"])
+    """Set the capture gain now; the running stream picks it up without a restart.
+    A USB microphone's capture switch is turned on with it."""
+    if microphone.card == "Zero":
+        command = ["amixer", "-q", "-c", microphone.card, "sset", "Mixin PGA", f"{percent}%"]
+    else:
+        control = capture_control(microphone.card) or "Capture"
+        command = ["amixer", "-q", "-c", microphone.card, "sset", control, f"{percent}%", "cap"]
+    result = run(command)
     return result is not None and result.returncode == 0
 
 

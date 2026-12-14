@@ -36,8 +36,20 @@ async def start(request: Request) -> LiveState:
     except (ValueError, TypeError):
         raise HTTPException(422, "Enter a valid camera connection request") from None
     await run_in_threadpool(request.app.state.appliance.suspend, wait=True)
+    # A camera observed directly is no node's session: without this the node observed
+    # before would stay "observed" and its camera self-heal and night mode would act.
+    nodes = getattr(request.app.state, "nodes", None)
+    previous = nodes.observing if nodes is not None else None
+    if nodes is not None:
+        nodes.observing = None
     try:
+        saved_camera = body.use_saved_credentials
         body = request.app.state.cameras.resolve(body)
+        if saved_camera:
+            # The saved camera's detection area, as when a node uses it as its picture.
+            cameras = request.app.state.cameras
+            body = body.model_copy(update={"config": body.config.model_copy(
+                update={"roi": cameras.area(), "detector_size": cameras.detector_size()})})
         if body.save_profile:
             request.app.state.cameras.save(
                 CameraProfileWrite(
@@ -48,10 +60,19 @@ async def start(request: Request) -> LiveState:
                     audio_enabled=body.config.audio_enabled,
                 )
             )
-        return request.app.state.live.start(body)
+        state = request.app.state.live.start(body)
+        if saved_camera or body.save_profile:
+            # The saved camera is a field source the automatic start can resume; a camera
+            # typed in without saving is not (its password is not kept).
+            request.app.state.appliance.remember("camera")
+        return state
     except ValueError as exc:
+        if nodes is not None:
+            nodes.observing = previous
         raise HTTPException(422, str(exc)) from None
     except RuntimeError as exc:
+        if nodes is not None:
+            nodes.observing = previous
         raise HTTPException(409, str(exc)) from None
 
 

@@ -14,7 +14,7 @@ import wave
 from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Lock
-from typing import IO, Protocol
+from typing import IO
 
 import psutil
 
@@ -26,28 +26,6 @@ from app.media.audio import extract_audio, run_cancellable
 from app.schemas import AnalysisSettings, AudioEvent, Video
 from app.taxonomy.inaturalist import TaxaCache
 
-
-class AudioAnalyzer(Protocol):
-    def analyze(
-        self,
-        source: Path,
-        video: Video,
-        job_id: str,
-        config: AnalysisSettings,
-        taxa: TaxaCache,
-        cancel: Event,
-        message: Callable[[str], None],
-    ) -> tuple[list[AudioEvent], dict[str, float | int | str]]: ...
-
-
-# BirdNET also scores these non-bird classes. They are requested only so that human
-# voices can be recognized and silenced in saved audio; they are never observations.
-HUMAN_LABELS = (
-    "Human vocal_Human vocal",
-    "Human non-vocal_Human non-vocal",
-    "Human whistle_Human whistle",
-)
-HUMAN_CONFIDENCE = 0.25
 # Candidates down to this score are read back for diagnosis only ("what did it hear?");
 # observations still need the configured BirdNET confidence.
 CANDIDATE_FLOOR = 0.1
@@ -89,24 +67,6 @@ def birdnet_week(config: AnalysisSettings) -> int:
             4, (config.recording_date.day - 1) // 7 + 1
         )
     return -1
-
-
-def human_segments(path: Path, video: Video, config: AnalysisSettings) -> list[tuple[int, int]]:
-    """Source-time intervals (ms) in which BirdNET heard a human voice or whistle."""
-    rows = list(csv.DictReader(io.StringIO(path.read_text(encoding="utf-8-sig"))))
-    offset = round((video.audio_start_s - video.start_time_s) * 1000)
-    names = {label.split("_", 1)[0].casefold() for label in HUMAN_LABELS}
-    result: list[tuple[int, int]] = []
-    for row in rows:
-        if row["Scientific name"].casefold() not in names:
-            continue
-        if float(row["Confidence"]) < HUMAN_CONFIDENCE:
-            continue
-        start = max(0, round(float(row["Start (s)"]) * 1000) + offset)
-        end = round(float(row["End (s)"]) * 1000) + offset
-        if end > start:
-            result.append((start, end))
-    return result
 
 
 def parse_results(
@@ -305,12 +265,10 @@ class BirdNET:
         taxa: TaxaCache,
         cancel: Event,
         message: Callable[[str], None],
-        voice_segments: list[tuple[int, int]] | None = None,
         cleaned: Path | None = None,
         shadow: list[dict[str, object]] | None = None,
     ) -> tuple[list[AudioEvent], dict[str, float | int | str]]:
-        """Bird detections and metrics; voice_segments, when given, receives human-voice
-        intervals. With `cleaned` (the same sound through the Clean filter) each detection
+        """Bird detections and metrics. With `cleaned` (the same sound through the Clean filter) each detection
         gets the cleaned pass's verdict, and `shadow` receives calls only that pass heard."""
         if not self.executable.exists():
             raise RuntimeError("BirdNET environment is missing; run make setup")
@@ -342,8 +300,8 @@ class BirdNET:
                     "No local bird scientific names match the BirdNET model labels"
                 )
             if config.site_lat is not None and config.site_lon is not None:
-                # The location filter is applied through an explicit list so that the
-                # human-voice classes can be requested alongside the local birds.
+                # The location filter is applied through an explicit list, joined
+                # below by the rest of North India.
                 local = self._location_species(
                     config.site_lat, config.site_lon, birdnet_week(config), temporary, log, cancel,
                 )
@@ -358,13 +316,12 @@ class BirdNET:
             matched += [label for label in labels if label in regional and label not in present]
             allowed = {label.split("_", 1)[0].casefold() for label in matched}
             species_list = temporary / "species_list.txt"
-            human = [label for label in HUMAN_LABELS if label in labels]
-            species_list.write_text("\n".join([*matched, *human]) + "\n")
+            species_list.write_text("\n".join(matched) + "\n")
             message(f"BirdNET listens for {len(matched)} birds (local list and North India)")
             wav = analysis_input(source, temporary / "audio.wav", cancel, config.max_seconds)
-            # Voices are looked for at a lower bar than birds; bird rows are
-            # filtered again at the configured confidence when parsed.
-            min_conf = min(config.birdnet_confidence, CANDIDATE_FLOOR, *([HUMAN_CONFIDENCE] if human else []))
+            # Candidates are read at a lower bar; bird rows are filtered again at the
+            # configured confidence when parsed.
+            min_conf = min(config.birdnet_confidence, CANDIDATE_FLOOR)
             command = [
                 str(self.executable),
                 str(wav),
@@ -401,8 +358,6 @@ class BirdNET:
                 )
             detections = parse_results(files[0], video, job_id, taxa, config, allowed)
             candidates = top_candidates(files[0], taxa, allowed=allowed)
-            if voice_segments is not None:
-                voice_segments.extend(human_segments(files[0], video, config))
             second_pass: dict[str, float | int | str] = {}
             if cleaned is not None:
                 # A failed second opinion never costs a record: it stays without a verdict.

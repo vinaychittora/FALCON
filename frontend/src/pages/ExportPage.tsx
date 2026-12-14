@@ -586,6 +586,9 @@ export default function ExportPage() {
           >
             Complete FALCON archive (all records and review history, for backup)
           </a>
+          <p className="muted">
+            Its sound is complete, voices included: for your own keeping, not for sharing.
+          </p>
         </aside>
       </div>
     </div>

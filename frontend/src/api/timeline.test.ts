@@ -6,9 +6,9 @@ import { describe, expect, it } from "vitest";
 import {
   currentEvents,
   formatTime,
-  matchesObservation,
   recentEvents,
 } from "./timeline";
+import { rankObservations } from "./search";
 import type { Detection, VisualEvent } from "../types";
 
 it("rounds timestamps across minute boundaries without displaying 60 seconds", () => {
@@ -65,11 +65,11 @@ it("finds an ensemble event by either model's suggestions without changing its u
       ],
     },
   } as VisualEvent;
-  expect(matchesObservation(event, " MAGPIE ")).toBe(true);
-  expect(matchesObservation(event, "Copsychus saularis")).toBe(true);
-  expect(matchesObservation(event, "Indian Robin")).toBe(true);
-  expect(matchesObservation(event, "Unknown bird")).toBe(true);
-  expect(matchesObservation(event, "warbler")).toBe(false);
+  expect(rankObservations([event], " MAGPIE ")).toEqual([event]);
+  expect(rankObservations([event], "Copsychus saularis")).toEqual([event]);
+  expect(rankObservations([event], "Indian Robin")).toEqual([event]);
+  expect(rankObservations([event], "Unknown bird")).toEqual([event]);
+  expect(rankObservations([event], "warbler")).toEqual([]);
   expect(event.classification.status).toBe("unknown");
 });
 
@@ -88,9 +88,9 @@ it("continues to find older observations without model evidence", () => {
       ],
     },
   } as VisualEvent;
-  expect(matchesObservation(event, "magpie")).toBe(true);
-  expect(matchesObservation(event, "unreviewed")).toBe(true);
-  expect(matchesObservation(event, "")).toBe(true);
+  expect(rankObservations([event], "magpie")).toEqual([event]);
+  expect(rankObservations([event], "unreviewed")).toEqual([event]);
+  expect(rankObservations([event], "")).toEqual([event]);
 });
 
 describe("recently seen", () => {

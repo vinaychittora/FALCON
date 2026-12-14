@@ -1,5 +1,9 @@
 # FALCON: plan for the next rig (9 Nov 2026)
 
+*Plan of 9 November 2026, kept as written. What was built since is in
+[CHANGELOG.md](../CHANGELOG.md); the appliance (section 4) and the compute-box benchmark
+(section 3) are not built.*
+
 ## 1. What we are building
 
 A plug-in wildlife observer for **backyards, gardens and small water bodies**, that a friend can set up without a PC, wires inside their house, SSH or technical steps. It watches one spot (usually water), day and night, and keeps a small, trustworthy record: *what came, when, how sure, with a clip*. Privacy-safe by default for residential areas.
@@ -39,7 +43,7 @@ Not in scope for now: forests and remote sites, insect identification at night, 
 - **Runs by itself:** observation starts at power-up and after power cuts. Nothing to click.
 - **Use:** web page on phone or laptop on the same Wi-Fi with an access code. Live, Review, Summary.
 - **No SSH, ever.** Updates are signed packages: "Update available, install?" on the page, or automatic at night.
-- **Remote help only with consent:** a "Let Vinay help" switch on the owner's page that opens a private link (Tailscale), off by default and visible while on.
+- **Remote help only with consent:** a "Let the maintainer help" switch on the owner's page that opens a private link (Tailscale), off by default and visible while on.
 - **Data stays on the device.** Export (CSV or Camtrap DP with clips) only when the owner presses Export.
 
 ## 5. Fixed configuration (what the owner sees)
@@ -54,7 +58,7 @@ Everything else becomes fixed internally, with values measured on our nights: de
 
 Kept as engineering settings behind a "Service" page: the same values, editable only during remote help.
 
-## 6. Clips and alerts (Vinay's rule)
+## 6. Clips and alerts (the owner's rule)
 
 - One alert per animal visit, when it becomes Likely.
 - One 10 s clip at arrival (5 s before, 5 s after); while the animal stays, another 10 s clip every 10 s (0 s, 10 s, 20 s ...).
@@ -84,7 +88,3 @@ Kept as engineering settings behind a "Service" page: the same values, editable 
 | 3 | Appliance build: image, setup page, updates, privacy defaults, clip rule, fewer settings | A non-technical person sets it up from the box in 15 minutes |
 | 4 | Pilot at 2-3 sites, about a week each (backyard, a friend's garden, a small pond) | Short report per site: what came, what was missed, false alarms, heat |
 | 5 | Decide solar and outdoor variants, and a second production batch | Based on step 4 |
-
-## 10. Meanwhile, on today's rig
-
-Settings set on 9 Nov 20:51 IST for the most detections with confidence: detector 0.5, 12 boxes per frame, 2 frames/s, BioCLIP 2.5, fixed camera off, people blurred, one sound visit per bout (120 s gap, 15 min cap). Picture controls back to the 8 Nov values. Logging keeps collecting for the step 2 comparison.

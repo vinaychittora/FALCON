@@ -15,15 +15,15 @@ interface Retention {
 
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(bytes < 10e9 ? 1 : 0)} GB`;
 
-/** One line under System: what recordings use and how they are kept. */
-export function recordingsLine(r: Retention): string {
-  return (
+/** Two lines under System: what recordings use, then how they are kept. */
+export function recordingsLines(r: Retention): [string, string] {
+  return [
     `Recordings use ${gb(r.used_bytes)}, about ${gb(r.per_day_bytes)} a day · ` +
-    `${r.kept_for_good} kept for good (confirmed or corrected) · ` +
-    `discarded ones go within the hour, hidden ones you do not review are cleared after 7 days, ` +
-    `the rest after ${r.keep_days} days` +
-    (r.first_thinning ? ` (first ${r.keep_days}-day thinning ${r.first_thinning})` : "")
-  );
+      `${r.kept_for_good} kept for good (confirmed or corrected)`,
+    `Discarded: deleted the next night · Not reviewed: deleted after 7 days · ` +
+      `Unsure: record kept, recording deleted after ${r.keep_days} days · ` +
+      `Uncertain sound: not saved · Night pictures below 0.50: not saved`,
+  ];
 }
 
 export default function RecordingsLine() {
@@ -34,5 +34,11 @@ export default function RecordingsLine() {
       .catch(() => setValue(null));
   }, []);
   if (!value) return null;
-  return <p className="live-system-caption">{recordingsLine(value)}</p>;
+  const [use, rules] = recordingsLines(value);
+  return (
+    <>
+      <p className="live-system-caption">{use}</p>
+      <p className="live-system-caption">{rules}</p>
+    </>
+  );
 }

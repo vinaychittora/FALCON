@@ -17,6 +17,10 @@ RTSP_PORT=8554
 #   CAMERA      auto | rpicam | usb | v4l2:/dev/video0 | off | an IP camera's RTSP address to relay
 #               (rtsp:// then user:password@camera-address/path)
 #   MICROPHONE  auto | alsa:plughw:CARD=Zero,DEV=0 | off   (the audio HAT is card "Zero")
+#               auto: a USB microphone while one is plugged in (checked every 5 s), else the HAT.
+#               MICROPHONE_CHANNELS applies to the HAT; a USB microphone is captured as mono.
+#               A USB webcam's own microphone counts as USB and so wins over the HAT under auto;
+#               to keep the HAT then, write MICROPHONE=alsa:plughw:CARD=Zero,DEV=0.
 #   CLIMATE     auto | bme280 | bme280:0x77 | off           (BME280 at I2C 0x76 or 0x77)
 #   RAIN        auto | gpio:17 | off                        (rain controller DO wire)
 CAMERA=auto

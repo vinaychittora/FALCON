@@ -42,7 +42,6 @@ class Track:
     last_ms: int
     label: str
     count: int = 0
-    score_sum: NDArray[np.float32] | None = None
     best_quality: float = 0
     classified_ms: int = -100000
     evidence_started_ms: int = -100000
@@ -100,8 +99,6 @@ class Track:
         # but it should not flip to "unknown" at every window boundary either: the
         # identity gathered so far continues as one prior crop that new crops outweigh.
         if time_ms - self.evidence_started_ms >= 5000:
-            if self.score_sum is not None and self.count:
-                self.score_sum = self.score_sum / self.count
             for key, total in list(self.model_score_sums.items()):
                 self.model_score_sums[key] = total / max(1, self.model_score_counts.get(key, 1))
                 self.model_score_counts[key] = 1
@@ -109,12 +106,6 @@ class Track:
             self.best_quality = 0
             self.classified_ms = -100000
             self.evidence_started_ms = time_ms
-
-    def add_scores(self, scores: NDArray[np.float32], quality: float, time_ms: int) -> None:
-        self.score_sum = scores.copy() if self.score_sum is None else self.score_sum + scores
-        self.count += 1
-        self.best_quality = max(self.best_quality, quality)
-        self.classified_ms = time_ms
 
     def add_model_scores(
         self, scores: dict[str, NDArray[np.float32]], quality: float, time_ms: int

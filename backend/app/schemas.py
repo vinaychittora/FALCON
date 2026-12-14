@@ -88,7 +88,9 @@ class AnalysisSettings(BaseModel):
     scenery_forget_hours: float = Field(default=48.0, ge=1, le=720)
     # A visit is "Likely" only when this many sampled frames agree on the species.
     likely_frames: int = Field(default=3, ge=1, le=20)
-    detector_size: Literal[320, 640, 960] = 960
+    # The detector's input size: a multiple of 32 (the model's stride), 320 to 1920.
+    # 960 for the node webcam; an IP camera's is stored with its profile.
+    detector_size: int = Field(default=960, ge=320, le=1920, multiple_of=32)
     max_proposals: int = Field(default=10, ge=1, le=50)
     fixed_camera: bool = False
     small_animal_mode: bool = False

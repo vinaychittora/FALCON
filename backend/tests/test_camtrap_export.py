@@ -7,6 +7,7 @@
 import csv
 import io
 import json
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zipfile import ZipFile
@@ -14,11 +15,13 @@ from zipfile import ZipFile
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import Settings
+from app.config import Settings, media_binary
+from app.inference import speech
 from app.main import create_app
 from app.schemas import AudioEvent, Classification, DetectorResult, Review, VisualEvent
 from app.services import camtrap_export
 from app.services.camtrap_export import ExportError, ExportRequest, build_camtrap_package, preview
+from app.services.outgoing import has_sound
 from app.storage.database import Database
 from app.storage.evidence import EvidenceStore
 from app.storage.jsonl import EventStore
@@ -80,7 +83,11 @@ def field(tmp_path: Path) -> tuple[EvidenceStore, EventStore, dict[str, str]]:
     events.review(ids["discarded"], Review(status="discarded"))
     clip = store.create(SOURCE, SESSION, "video", START + timedelta(seconds=58), 58000, 63000)
     path = store.root / f"{clip.evidence_id}.mp4"
-    path.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"x" * 2000)
+    subprocess.run(  # a real clip with a sound track: exports must leave its sound out
+        [media_binary("ffmpeg"), "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=160x120:d=1:r=10",
+         "-f", "lavfi", "-i", "sine=f=1000:d=1", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(path)],
+        check=True, capture_output=True,
+    )
     store.complete(clip.evidence_id, {"status": "ready", "path": path, "duration_ms": 5000,
                                       "actual_start_ms": 58000, "actual_end_ms": 63000})
     store.link(clip.evidence_id, ids["confirmed"])
@@ -93,8 +100,25 @@ def rows(archive: ZipFile, name: str) -> list[dict[str, str]]:
     return list(csv.DictReader(io.StringIO(archive.read(name).decode())))
 
 
-def test_package_follows_camtrap_dp_and_review_decisions(field: tuple[EvidenceStore, EventStore, dict[str, str]]) -> None:
+def test_unchecked_sound_stays_out_of_an_export(
+    field: tuple[EvidenceStore, EventStore, dict[str, str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
     store, _, ids = field
+    monkeypatch.setattr(speech, "available", lambda: False)
+    path = build_camtrap_package(store, ExportRequest(**SITE, license="CC-BY-4.0"), None)  # type: ignore[arg-type]
+    with ZipFile(path) as archive:
+        media = rows(archive, "media.csv")
+        shared = path.with_name("shared.mp4")
+        shared.write_bytes(archive.read(f"media/{ids['clip']}.mp4"))
+    assert not has_sound(shared) and "without its sound track" in media[0]["mediaComments"]
+
+
+def test_package_follows_camtrap_dp_and_review_decisions(
+    field: tuple[EvidenceStore, EventStore, dict[str, str]], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, _, ids = field
+    monkeypatch.setattr(speech, "available", lambda: True)  # a stand-in detector that finds no speech
+    monkeypatch.setattr(speech, "speech_spans", lambda samples, rate, **kw: [])
     path = build_camtrap_package(store, ExportRequest(**SITE, license="CC-BY-4.0"), None)  # type: ignore[arg-type]
     with ZipFile(path) as archive:
         names = set(archive.namelist())
@@ -110,6 +134,10 @@ def test_package_follows_camtrap_dp_and_review_decisions(field: tuple[EvidenceSt
         observations = {row["observationID"]: row for row in rows(archive, "observations.csv")}
         deployment = rows(archive, "deployments.csv")[0]
         media = rows(archive, "media.csv")
+        shared = path.with_name("shared.mp4")
+        shared.write_bytes(archive.read(f"media/{ids['clip']}.mp4"))
+    assert has_sound(shared) and has_sound(store.media_path(store.get(ids["clip"])))
+    assert "detected human speech silenced" in media[0]["mediaComments"]
     path.unlink()
     assert list(observations) == [ids[f"key:{key}"] for key in ("confirmed", "corrected", "unreviewed", "low", "bird_call", "late")]
     assert ids["key:discarded"] not in observations and ids["key:rejected"] not in observations

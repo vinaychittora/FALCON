@@ -8,7 +8,7 @@ import AboutFalcon from "./AboutFalcon";
 import { LICENCE_TEXT, SOURCE_URL, TERMS_TEXT } from "./aboutTexts";
 import { CREDIT_LINE, FALCON_VERSION } from "../version";
 
-describe("About FALCON (release 2.0)", () => {
+describe("About FALCON", () => {
   const html = renderToStaticMarkup(<AboutFalcon onClose={() => {}} />);
 
   it("names the release, the developer, the copyright and the licence", () => {
@@ -38,6 +38,6 @@ describe("About FALCON (release 2.0)", () => {
   });
 
   it("keeps the credit line the terms ask for, with this release's number", () => {
-    expect(CREDIT_LINE).toBe("FALCON 2.0 · Vinay Chittora");
+    expect(CREDIT_LINE).toBe("FALCON 2.1 · Vinay Chittora");
   });
 });

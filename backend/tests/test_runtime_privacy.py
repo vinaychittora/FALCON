@@ -65,7 +65,7 @@ print("privacy import checks passed")
     })
     result = subprocess.run(
         [sys.executable, "-c", script], env=env, text=True, capture_output=True,
-        timeout=60, check=False,
+        timeout=60, check=False, cwd=Path(__file__).parents[1],  # backend/, wherever pytest started
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "privacy import checks passed" in result.stdout

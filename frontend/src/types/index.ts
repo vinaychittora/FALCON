@@ -174,7 +174,8 @@ export interface Config {
   species_threshold: number;
   group_threshold: number;
   ambiguity_margin: number;
-  detector_size: 320 | 640 | 960;
+  /** A multiple of 32 from 320 to 1920 (960 for the node webcam). */
+  detector_size: number;
   max_proposals: number;
   fixed_camera: boolean;
   small_animal_mode: boolean;

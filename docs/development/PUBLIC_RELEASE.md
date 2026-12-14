@@ -23,7 +23,9 @@ stages exactly the listed files. `--check` does the same without staging.
 
 1. Work on a branch, never on `main`.
 2. Run `make test`, `make lint` and `python3 scripts/public_release.py check`.
-3. Make one commit on top of the current `main` that contains the release.
+3. Write the release's part of `CHANGELOG.md` (newest first) and bring the version
+   number up to date everywhere it is shown. Make one commit on top of the current `main`
+   that contains the release.
 4. Push it as a branch: `git push origin <branch>`. Never use `--force`.
 5. The owner opens the pull request on GitHub and merges it.
 

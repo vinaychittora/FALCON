@@ -13,7 +13,6 @@ import { indexTaxonNames, scientificSubtitle } from "./names";
 import {
   displayLabel,
   displayScientificName,
-  matchesObservation,
 } from "./timeline";
 import { rankObservations } from "./search";
 import { observationOverlays } from "./overlays";
@@ -139,10 +138,7 @@ describe("reviewed common and scientific names", () => {
     expect(rankObservations([oldCorrection], "Pitta brachyura", names)).toEqual(
       [oldCorrection],
     );
-    expect(matchesObservation(oldCorrection, "Indian Pitta", names)).toBe(true);
-    expect(matchesObservation(oldCorrection, "Pitta brachyura", names)).toBe(
-      true,
-    );
+    expect(rankObservations([oldCorrection], "Indian Pitta", names)).toEqual([oldCorrection]);
   });
 
   it("uses the same corrected name in visual overlays and the review heading", () => {

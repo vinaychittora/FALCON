@@ -107,6 +107,11 @@ def test_dry_run_first_then_removal_keeps_records_and_spectrogram(tmp_path: Path
     with database.connection() as connection:
         assert retention.candidates(connection, store.root, START + timedelta(days=59)) == []
     assert retention.status(database, store.root, now=now)["kept_for_good"] == 1
+    # A thinned record still reads, with its recording marked removed (no validation error).
+    read = {event.event_id: event for event in events.query(SOURCE, include_discarded=True)["events"]}
+    assert [s.status for s in read[plain.event_id].evidence_summaries] == ["removed"]
+    assert [s.status for s in read[call.event_id].evidence_summaries] == ["removed"]
+    assert [s.status for s in read[confirmed.event_id].evidence_summaries] == ["ready"]
 
 
 def test_runs_at_half_past_three_india_time() -> None:

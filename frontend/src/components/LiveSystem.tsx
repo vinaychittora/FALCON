@@ -645,7 +645,9 @@ export function LiveSystemView({ snapshot }: { snapshot: LiveSystemSnapshot }) {
             label="Camera picture"
             value={
               typeof m.camera_damaged_since === "string" && m.camera_damaged_since
-                ? `Damaged since ${clock(m.camera_damaged_since)} · camera restarted ${Number(m.camera_restarts) || 0}× · restart the node (Sensors → More → Restart the node)`
+                ? m.picture_source === "ip"
+                  ? `Damaged since ${clock(m.camera_damaged_since)} · check the IP camera and its network (restart it from its own page)`
+                  : `Damaged since ${clock(m.camera_damaged_since)} · camera restarted ${Number(m.camera_restarts) || 0}× · restart the node (Sensors → More → Restart the node)`
                 : `Whole${Number(m.broken_frames_dropped) ? ` · ${m.broken_frames_dropped} broken frames refused this session` : ""}`
             }
           />

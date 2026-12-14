@@ -599,7 +599,7 @@ kbd {
   border: 0;
   background: #000;
 }
-/* Full screen sits on the picture's top-right corner, opposite the LIVE badge. */
+/* Full screen sits on the picture's bottom-right corner (pages/live-page.css). */
 .live-stage {
   position: relative;
 }
@@ -664,33 +664,142 @@ kbd {
   flex: 1 1 auto;
   aspect-ratio: auto;
 }
-/* Phone held sideways in full screen: the picture at full height in the middle,
-   status down the left, switches down the right. Each side column is at least 80 px;
-   on a wider-than-16:9 screen it takes the room the picture leaves free. */
+/* Phone held sideways in full screen: the picture alone, as large as the screen allows.
+   A menu icon top left opens the controls panel; leave-full-screen sits bottom right.
+   Both are bare icons at the screen's corners, in the black margin where there is one. */
 .live-stage.is-fullscreen.side-layout {
-  --side: max(80px, calc((100vw - 100vh * 16 / 9) / 2));
-  display: grid;
-  grid-template-columns: var(--side) minmax(0, 1fr) var(--side);
-  grid-template-rows: 100vh;
+  display: block;
+  position: relative;
   overflow: hidden;
+  background: #000;
 }
 .side-layout .player.live-preview,
 .side-layout .stage-placeholder {
-  grid-column: 2;
-  grid-row: 1;
+  width: 100vw;
   height: 100vh;
   min-width: 0;
 }
+/* A problem state (connecting, reconnecting…) keeps its label, beside the menu icon. */
 .side-layout .player .live-indicator {
-  display: none;
+  left: 52px;
+  top: 8px;
+}
+.side-layout .stage-info {
+  left: 52px;
+  top: 8px;
+  bottom: auto;
+}
+.side-layout .live-indicator ~ .stage-info {
+  top: 44px;
+}
+.lv-menu {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #fff;
+  filter: drop-shadow(0 0 1px #000) drop-shadow(0 1px 3px #000c);
+}
+.lv-menu:hover:not(:disabled) {
+  background: transparent;
+}
+.lv-menu:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -4px;
+}
+.side-layout .lv-full {
+  z-index: 4;
+}
+/* The controls panel slides over the picture from the left. Everything fits a
+   390 px high screen; scrolling inside it is only a safety net for lower ones. */
+.lv-panel {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 5;
+  width: min(300px, 85vw);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 14px 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 2px 0 14px #0009;
+}
+/* On the line of the first switch, at the panel's top right. */
+.lv-panel-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+}
+.lv-panel-switches {
+  display: flex;
+  flex-direction: column;
+}
+.lv-panel-switches .switch-row {
+  min-height: 44px;
+}
+.lv-panel-switches .bar-options-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.lv-panel-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+/* Six readings in two columns of three, short label with the value beside it. */
+.lv-readings {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-template-rows: repeat(3, auto);
+  gap: 2px 14px;
+  font-size: 0.75rem;
+}
+.lv-readings div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 6px;
+  padding-top: 3px;
+  border-top: 1px solid var(--line-subtle);
+}
+.lv-readings dt {
+  color: var(--muted);
+}
+.lv-readings dd {
+  margin: 0;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
 }
 .side-layout .player.live-preview {
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-}
-.side-layout .player.live-preview {
   min-height: 0;
 }
 .side-layout .player.live-preview img {
@@ -701,73 +810,6 @@ kbd {
   max-height: none;
   aspect-ratio: auto;
   object-fit: contain;
-}
-/* The words carry the meaning in the narrow column; the small icons are left out. */
-.fs-side .sound-indicator svg {
-  display: none;
-}
-.fs-actions .switch-row {
-  flex-direction: column;
-  align-items: flex-start;
-}
-.fs-side {
-  grid-row: 1;
-  height: 100vh;
-  min-width: 0;
-  box-sizing: border-box;
-  overflow-x: hidden;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 8px;
-  background: var(--surface);
-  font-size: 0.75rem;
-}
-.fs-status {
-  grid-column: 1;
-}
-.fs-actions {
-  grid-column: 3;
-}
-.fs-side .live-indicator.fs-live {
-  position: static;
-  align-self: flex-start;
-}
-.fs-side .sound-indicator,
-.fs-side .switch-row {
-  gap: 6px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-.side-layout .fullscreen-button {
-  position: static;
-  align-self: flex-end;
-}
-.fs-info {
-  display: flex;
-  flex-direction: column;
-  font-family: var(--mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--muted);
-}
-.fs-facts {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.fs-facts .fact {
-  padding: 0;
-  border: 0;
-}
-.fs-facts .fact strong {
-  white-space: normal;
-  overflow: visible;
-  text-overflow: clip;
-  font-size: 0.75rem;
-}
-.fs-actions > * {
-  max-width: 100%;
 }
 .sensor-links,
 .sensor-tabs {
@@ -942,6 +984,29 @@ kbd {
 }
 .sensor-settings .switch-row {
   justify-content: flex-start;
+}
+/* Video source: label, select and hint in a row; at narrow widths the hint goes under
+   the select, which keeps its full width (it was squeezed to "IP" at 390 px). */
+label.setting.video-source {
+  display: grid;
+  grid-template-columns: auto minmax(12rem, 18rem) minmax(0, 1fr);
+  gap: 6px 12px;
+  align-items: start;
+}
+label.setting.video-source select {
+  width: 100%;
+}
+.ip-camera-links {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+}
+@media (max-width: 640px) {
+  label.setting.video-source {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .picture-controls .is-inactive {
   opacity: 0.5;
@@ -1235,11 +1300,40 @@ kbd {
   object-fit: fill;
   display: block;
 }
+/* Every spectrogram is shown black (quiet) to white (loud); the stored pictures keep
+   their colours. */
+.autostart-source {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink);
+}
+img.spec-gray {
+  filter: grayscale(1) contrast(1.5);
+}
+/* Where the sound is playing, over the full height of the spectrogram. */
+.sound-trim-view .spec-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--accent-fill);
+  pointer-events: none;
+}
 .sound-trim-heard {
   position: absolute;
   top: 0;
   height: 8px;
   background: var(--forest);
+}
+/* Speech silenced in what is posted: the stretch is greyed out on the spectrogram. */
+.sound-trim-speech {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, rgb(0 0 0 / 55%) 0 6px, rgb(0 0 0 / 35%) 6px 12px);
+  border-top: 3px solid var(--warning);
+  pointer-events: none;
 }
 .sound-trim-chosen {
   position: absolute;
@@ -2603,6 +2697,21 @@ h1 .help-link {
 }
 .summary-table td .pill {
   margin-left: 8px;
+}
+/* A number that opens its Review list: quiet until pointed at. The padding enlarges the
+   tap area and the negative margin gives it back, so rows keep their height. */
+.count-link {
+  display: inline-block;
+  color: var(--accent-fill);
+  text-decoration: none;
+  padding: 6px 6px;
+  margin: -6px -6px;
+  border-radius: 6px;
+}
+.count-link:hover,
+.count-link:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .summary-table tr.active td {
   background: color-mix(in srgb, var(--forest) 6%, transparent);

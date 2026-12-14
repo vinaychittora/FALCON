@@ -3,7 +3,7 @@
 // GNU Affero General Public License as published by the Free Software Foundation, version 3 of
 // the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
 import { describe, expect, it } from "vitest";
-import { encounterQuery, liveSourceId, scoreSummary } from "./encounters";
+import { encounterQuery, liveSourceId } from "./encounters";
 import {
   exportParams,
   missingForCamtrap,
@@ -26,7 +26,6 @@ import {
 import { focusDistance } from "../ui/CameraControls";
 import { liveSources } from "../pages/LivePage";
 import { periodBounds } from "../pages/ReviewPage";
-import type { AudioEvent } from "../types";
 
 const FORM: ExportForm = {
   captured_from: "2026-10-01T00:00:00.000Z",
@@ -151,12 +150,6 @@ describe("encounter queries", () => {
       "111111112222333344445555",
     );
     expect(liveSourceId(null)).toBeUndefined();
-  });
-
-  it("labels sound confidence and visual similarity honestly", () => {
-    expect(
-      scoreSummary({ modality: "audio", confidence: 0.81 } as AudioEvent).label,
-    ).toBe("BirdNET confidence 0.81");
   });
 });
 
@@ -293,6 +286,48 @@ describe("sensor node status", () => {
       ["camera", true],
     ]);
     expect(sources[0].detail).toContain("camera + microphone");
+  });
+
+  it("offers a node with the IP camera as its picture, not the camera on its own", () => {
+    const noCamera = status({
+      components: {
+        ...status().components,
+        camera: { present: false, enabled: true, description: null },
+      },
+    });
+    const sources = liveSources(
+      [node({ status: noCamera, video_source: "ip" })],
+      {
+        saved: true,
+        name: "Backyard camera",
+        url: "rtsps://camera/video/live?channel=1&subtype=0",
+        username: "admin",
+        has_password: true,
+        audio_enabled: true,
+        updated_at: null,
+      },
+    );
+    expect(sources.map((source) => [source.key, source.available])).toEqual([
+      ["node:n1", true],
+    ]);
+    expect(sources[0].label).toContain("Backyard camera + node sound");
+    expect(sources[0].detail).toContain("sound: node microphone");
+  });
+
+  it("still offers the camera on its own while that node is offline", () => {
+    const sources = liveSources([node({ online: false, video_source: "ip" })], {
+      saved: true,
+      name: "Backyard camera",
+      url: "rtsps://camera/video/live?channel=1&subtype=0",
+      username: "admin",
+      has_password: true,
+      audio_enabled: true,
+      updated_at: null,
+    });
+    expect(sources.map((source) => [source.key, source.available])).toEqual([
+      ["node:n1", false],
+      ["camera", true],
+    ]);
   });
 });
 

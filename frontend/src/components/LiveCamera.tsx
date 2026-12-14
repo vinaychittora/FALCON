@@ -31,9 +31,41 @@ export function canReuseCameraPassword(
     !!profile?.saved &&
     profile.has_password &&
     !password &&
-    profile.url === url.trim() &&
+    sameCamera(profile.url, url.trim()) &&
     profile.username === username
   );
+}
+
+/** Same scheme, host and port: only the path or query may differ. Mirrors the
+ *  server's rule (storage/cameras.py same_camera) for keeping a saved password. */
+export function sameCamera(saved: string, url: string): boolean {
+  const parse = (value: string) => {
+    const match = /^(rtsps?):\/\/(\[[^\]]+\]|[^/:?#]+)(?::(\d+))?/i.exec(value);
+    if (!match) return null;
+    const scheme = match[1].toLowerCase();
+    return {
+      scheme,
+      host: match[2].toLowerCase(),
+      port: Number(match[3] || (scheme === "rtsps" ? 322 : 554)),
+    };
+  };
+  const a = parse(saved);
+  const b = parse(url);
+  return (
+    !!a && !!b && a.scheme === b.scheme && a.host === b.host && a.port === b.port
+  );
+}
+
+/** "0.200,0.180,0.840,0.820" (the session's metric) as an area, or null for none or
+ *  the whole frame. */
+export function detectionArea(value: unknown): [number, number, number, number] | null {
+  if (typeof value !== "string") return null;
+  const parts = value.split(",").map(Number);
+  if (parts.length !== 4 || parts.some((v) => !Number.isFinite(v))) return null;
+  const [x0, y0, x1, y1] = parts;
+  if (!(0 <= x0 && x0 < x1 && x1 <= 1 && 0 <= y0 && y0 < y1 && y1 <= 1)) return null;
+  if (x0 <= 0.001 && y0 <= 0.001 && x1 >= 0.999 && y1 >= 0.999) return null;
+  return [x0, y0, x1, y1];
 }
 
 export function validateCameraUrl(value: string): string | null {
@@ -60,16 +92,50 @@ export function evidenceRecordingIssue(metrics: LiveState["metrics"]): string {
   );
 }
 
+/** The detection area when Live should open on it: clearly smaller than the frame (under
+ *  80 % of it, as the size rules in the backend), else null (the webcam's 3 % edges). */
+export function liveCropArea(value: unknown): [number, number, number, number] | null {
+  const area = detectionArea(value);
+  if (!area) return null;
+  const [x0, y0, x1, y1] = area;
+  return (x1 - x0) * (y1 - y0) < 0.8 ? area : null;
+}
+
+/** The part of a preview JPEG inside the area, as a new JPEG (done in the browser, so
+ *  the server, the recordings and the detector are untouched). */
+async function cropPreview(blob: Blob, area: [number, number, number, number]): Promise<Blob> {
+  const bitmap = await createImageBitmap(blob);
+  const [x0, y0, x1, y1] = area;
+  const sx = Math.round(x0 * bitmap.width),
+    sy = Math.round(y0 * bitmap.height),
+    sw = Math.round((x1 - x0) * bitmap.width),
+    sh = Math.round((y1 - y0) * bitmap.height);
+  const out = document.createElement("canvas");
+  out.width = sw;
+  out.height = sh;
+  out.getContext("2d")!.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
+  bitmap.close();
+  return await new Promise<Blob>((resolve, reject) =>
+    out.toBlob((b) => (b ? resolve(b) : reject(new Error("crop"))), "image/jpeg", 0.92),
+  );
+}
+
 export function LivePreview({
   state,
   show,
   showUnresolved = false,
+  whole = true,
+  onWaiting,
   children,
 }: {
   state: LiveState;
   show: boolean;
+  /** Told when fresh pictures stop (true) and come back (false): Live's stream dot. */
+  onWaiting?: (waiting: boolean) => void;
   /** Also draw boxes that have no species and no group yet. */
   showUnresolved?: boolean;
+  /** Show the whole picture; false opens on the detection area (when there is one). */
+  whole?: boolean;
   /** Extra overlays on the picture (time and frame rate). */
   children?: ReactNode;
 }) {
@@ -80,6 +146,9 @@ export function LivePreview({
     [frame, setFrame] = useState<string | null>(null),
     [waiting, setWaiting] = useState(false);
   const active = ["connecting", "live", "reconnecting"].includes(state.status);
+  const area = liveCropArea(state.metrics?.detection_area);
+  const crop = !whole && area ? area : null;
+  const cropKey = crop ? crop.join(",") : "";
   // Fetch the next preview once the current one has arrived, at most every
   // PREVIEW_INTERVAL_MS (the server renders about 5 previews a second). While no
   // fresh frame is available (the camera or sensor node is restarting), keep the
@@ -96,7 +165,8 @@ export function LivePreview({
           cache: "no-store",
         });
         if (!response.ok) throw new Error(String(response.status));
-        const url = URL.createObjectURL(await response.blob());
+        const blob = await response.blob();
+        const url = URL.createObjectURL(crop ? await cropPreview(blob, crop) : blob);
         if (stopped) {
           URL.revokeObjectURL(url);
           return;
@@ -119,8 +189,14 @@ export function LivePreview({
       if (current) URL.revokeObjectURL(current);
       setFrame(null);
     };
-  }, [active]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cropKey stands for crop
+  }, [active, cropKey]);
   const reconnecting = active && (waiting || state.status === "reconnecting");
+  useEffect(() => {
+    onWaiting?.(waiting);
+  }, [waiting, onWaiting]);
+  // The player goes away: nothing is waiting any more.
+  useEffect(() => () => onWaiting?.(false), [onWaiting]);
   useEffect(() => {
     const img = image.current,
       c = canvas.current;
@@ -141,6 +217,44 @@ export function LivePreview({
         img.naturalWidth,
         img.naturalHeight,
       );
+      if (crop) {
+        // The picture shown is the area: boxes (in shares of the whole frame) are drawn
+        // through the whole frame's rectangle as it would lie around the area, and
+        // clipped to the picture.
+        const [cx0, cy0, cx1, cy1] = crop;
+        const sx = rect.width / (cx1 - cx0),
+          sy = rect.height / (cy1 - cy0);
+        const whole = { x: rect.x - cx0 * sx, y: rect.y - cy0 * sy, width: sx, height: sy };
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(rect.x, rect.y, rect.width, rect.height);
+        ctx.clip();
+        drawObservationOverlays(
+          ctx,
+          observationOverlays(state.visual, taxonNames, { showUnresolved }),
+          whole,
+          width,
+        );
+        ctx.restore();
+        return;
+      }
+      // The detection area: the part of the picture the detector looks at, drawn as
+      // a thin dashed outline so nothing FALCON ignores is hidden from view.
+      const area = detectionArea(state.metrics?.detection_area);
+      if (area) {
+        const [x0, y0, x1, y1] = area;
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+        ctx.strokeRect(
+          rect.x + x0 * rect.width + 0.5,
+          rect.y + y0 * rect.height + 0.5,
+          (x1 - x0) * rect.width,
+          (y1 - y0) * rect.height,
+        );
+        ctx.restore();
+      }
       drawObservationOverlays(
         ctx,
         observationOverlays(state.visual, taxonNames, { showUnresolved }),
@@ -152,7 +266,8 @@ export function LivePreview({
     const observer = new ResizeObserver(draw);
     observer.observe(img);
     return () => observer.disconnect();
-  }, [state.visual, show, showUnresolved, loaded, taxonNames]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- cropKey stands for crop
+  }, [state.visual, state.metrics?.detection_area, cropKey, show, showUnresolved, loaded, taxonNames]);
   return (
     <div className="player live-preview">
       <img
@@ -163,14 +278,13 @@ export function LivePreview({
         onLoad={() => setLoaded((n) => n + 1)}
       />
       <canvas ref={canvas} aria-hidden="true" />
-      <span className="live-indicator">
-        <i />
-        {reconnecting
-          ? "RECONNECTING"
-          : state.status === "live"
-            ? "LIVE"
-            : state.status.toUpperCase()}
-      </span>
+      {/* A live picture speaks for itself; the label shows only when something is off. */}
+      {(reconnecting || state.status !== "live") && (
+        <span className="live-indicator">
+          <i />
+          {reconnecting ? "RECONNECTING" : state.status.toUpperCase()}
+        </span>
+      )}
       {reconnecting && (
         <span className="live-reconnecting" role="status">
           {frame

@@ -56,13 +56,16 @@
 .lv-frame-fs {
   display: contents;
 }
+/* Bottom-right of the picture: the camera prints its clock top-right and its name
+   bottom-left (the stream stats sit there too), so this corner hides nothing. */
 .lv-full {
   position: absolute;
   right: 0;
-  top: 0;
+  bottom: 0;
   z-index: 3;
 }
 .lv-full .fullscreen-button {
+  position: static;
   width: 44px;
   height: 44px;
   min-width: 44px;
@@ -70,9 +73,97 @@
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 0 0 0 10px;
+  border-radius: 8px;
+  /* No box over the picture: a white icon with a dark halo reads on bright and dark scenes. */
+  background: transparent;
+  color: #fff;
+  filter: drop-shadow(0 0 1px #000) drop-shadow(0 1px 3px #000c);
+}
+.lv-full .fullscreen-button:hover:not(:disabled) {
+  background: transparent;
+}
+.lv-full .fullscreen-button:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: -4px;
+}
+/* The stream dot (12 Dec): top left on the picture, in fixed signal colours (the picture is
+   not themed) on a solid dark disc, so it reads on a bright day picture and on the night
+   picture. Only the fill of the green dot pulses; yellow and red stay steady. The fill sits
+   8 px from the picture's edges: 10 px, 12 px from 900 px page width. */
+.lv-sig {
+  --sig: 10px;
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (min-width: 900px) {
+  .lv-sig {
+    --sig: 12px;
+  }
+}
+.lv-sig-dot {
+  display: grid;
+  place-items: center;
+  width: calc(var(--sig) + 4px);
+  height: calc(var(--sig) + 4px);
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.78);
+}
+.lv-sig-dot::after {
+  content: "";
+  width: var(--sig);
+  height: var(--sig);
+  border-radius: 50%;
+  background: var(--media-good);
+}
+.lv-sig.tone-good .lv-sig-dot::after {
+  animation: lv-sig-pulse 2s ease-in-out infinite;
+}
+.lv-sig.tone-warn .lv-sig-dot::after {
+  background: var(--media-warn);
+}
+.lv-sig.tone-bad .lv-sig-dot::after {
+  background: var(--media-bad);
+}
+@keyframes lv-sig-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lv-sig.tone-good .lv-sig-dot::after {
+    animation: none;
+  }
+}
+/* Full screen only: the reason beside a yellow or red dot. */
+.lv-sig-text {
+  padding: 4px 8px;
+  border-radius: 999px;
   background: var(--media-overlay);
   color: var(--media-text);
+  font-size: 13px;
+  line-height: 1.2;
+}
+/* The picture's own problem label moves beside the dot; in full screen the dot's words say it. */
+.lv-frame.has-sig .live-indicator {
+  left: 28px;
+  top: 2px;
+}
+/* Two dots never stand side by side: the label keeps its text, the stream dot is the mark. */
+.has-sig .live-indicator i {
+  display: none;
+}
+.is-fullscreen .has-sig .live-indicator {
+  display: none;
+}
+/* Phone sideways in full screen: beside the menu icon. */
+.side-layout .lv-sig {
+  top: 11px;
+  left: 48px;
 }
 .lv-tools {
   display: flex;
@@ -187,7 +278,55 @@
   color: var(--on-accent);
 }
 
-/* Station now and the node's controls: labelled expands */
+/* Station now: one row, icon and value per reading; widths reserved so nothing jumps */
+.lv-station {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--line-subtle);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--muted);
+}
+.lv-sn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.lv-sn b {
+  display: inline-block;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.lv-sn-thermometer b { min-width: 6.2ch; }
+.lv-sn-drop b { min-width: 4ch; }
+.lv-sn-gauge b { min-width: 8.6ch; }
+.lv-sn-rain b { min-width: 3ch; }
+.lv-sn-chip b { min-width: 4.6ch; }
+.lv-sn-narrow { display: none !important; }
+.lv-sn.lv-sn-heat,
+.lv-sn.lv-sn-heat b {
+  color: var(--warning);
+}
+@media (max-width: 480px) {
+  .lv-station { gap: 4px 9px; padding: 8px 10px; }
+  .lv-sn { gap: 3px; }
+  .lv-sn svg { width: 14px; height: 14px; }
+  .lv-sn b { font-size: 13px; }
+  .lv-sn-wide { display: none !important; }
+  .lv-sn-narrow { display: inline-block !important; }
+  .lv-sn-gauge b { min-width: 6.6ch; }
+}
+
+/* The node's controls: a labelled expand */
 .lv-xp {
   border: 1px solid var(--line-subtle);
   border-radius: var(--radius);

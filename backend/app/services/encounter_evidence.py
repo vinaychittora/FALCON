@@ -47,23 +47,6 @@ BOUT_CLIPS = 3  # sound clips kept per calling bout at most
 BOUT_STEP = 0.05  # a later call needs this much more confidence than every kept clip
 
 
-def _silenced(
-    payload: bytes, chunk: AudioChunk, start_ms: int, end_ms: int,
-    mute: list[tuple[int, int]],
-) -> bytes | None:
-    """Zero the 16-bit samples that overlap any muted interval; None when nothing overlaps."""
-    overlapping = [(max(start_ms, a), min(end_ms, b)) for a, b in mute if b > start_ms and a < end_ms]
-    if not overlapping:
-        return None
-    samples = bytearray(payload)
-    for a, b in overlapping:
-        first = max(0, round((a - start_ms) * chunk.sample_rate / 1000)) * 2
-        last = min(len(samples), round((b - start_ms) * chunk.sample_rate / 1000) * 2)
-        if last > first:
-            samples[first:last] = b"\0" * (last - first)
-    return bytes(samples)
-
-
 class EncounterEvidence:
     """One five-second media window may support several observations.
 
@@ -84,15 +67,18 @@ class EncounterEvidence:
         self._sound = SoundRing()
         self._video_stay: VideoStay | None = None
         self._sound_stay: SoundStay | None = None
+        # Mask people needs decoded frames: stays are then encoded; otherwise the
+        # camera's own packets are stored (stay_recording.can_copy). Set by the live service.
+        self.mask_people = True
         self._closing = False
         self._stays_saved = 0
         self._last_frame_ms = 0
         # Clips cover pre_seconds before the first detected frame or call and post_seconds after it.
         self.pre_ms = round(pre_seconds * 1000)
         self.post_ms = round(post_seconds * 1000)
-        # Recent analysis windows (with their voice intervals), the window whose clips
-        # wait for the next one, and the sound clips already saved.
-        self._audio_chunks: deque[tuple[AudioChunk, list[tuple[int, int]]]] = deque(maxlen=3)
+        # Recent analysis windows, the window whose clips wait for the next one, and
+        # the sound clips already saved.
+        self._audio_chunks: deque[AudioChunk] = deque(maxlen=3)
         self._audio_pending: tuple[AudioChunk, list[AudioEvent]] | None = None
         self._audio_windows: deque[tuple[int, int, str]] = deque(maxlen=32)
         # Per calling bout: (confidence, clip id) of each clip kept.
@@ -121,7 +107,6 @@ class EncounterEvidence:
         self._error = ""
         self._audio_saved = 0
         self._redacted_clips = 0
-        self._muted_audio = 0
 
     @contextmanager
     def frame_context(self, frame: Frame) -> Iterator[None]:
@@ -218,7 +203,7 @@ class EncounterEvidence:
 
         recording = self.recorder.start_recording(
             self._source_time(stay, start_ms), self.store.root / f"{record.evidence_id}.mp4", done,
-            crop=frame.crop, greyscale=frame.greyscale,
+            crop=frame.crop, greyscale=frame.greyscale, mask_people=self.mask_people,
         )
         if recording is None:
             self.store.complete(record.evidence_id, {
@@ -246,9 +231,8 @@ class EncounterEvidence:
             end = round(stay.session0 + (result.end_s - stay.source0) * 1000)
             wait_for_sound(self._sound, end + AV_OFFSET_MS, 0 if self._closing else SOUND_WAIT_SECONDS)
             heard = self._sound.end_ms > start
-            muted = False
             if heard:
-                pcm, rate, muted = self._sound.slice(start + AV_OFFSET_MS, end + AV_OFFSET_MS)
+                pcm, rate = self._sound.slice(start + AV_OFFSET_MS, end + AV_OFFSET_MS)
                 heard = mux_sound(result.path, pcm, rate, 0)
             if not heard:
                 faststart(result.path)
@@ -258,15 +242,16 @@ class EncounterEvidence:
                 "audio_present": heard, "mime_type": "video/mp4",
                 "message": (
                     f"Whole stay recording{f', part {stay.part}' if stay.part > 1 else ''}"
-                    + (" with sound (picture and sound joined on the receive clock)" if heard else ", no sound received")
-                    + (". Seconds with human voices were silenced." if muted else ".")
+                    + (" with sound (picture and sound joined on the receive clock)." if heard else ", no sound received.")
                     + (" People were covered with a grey box." if stay.masked else "")
                 ),
             })
             with self._mutex:
                 self._stays_saved += 1
             if not self._closing:
-                make_small_copy(result.path)  # the friends' page copy, lowest priority
+                # The 640 px copy (complete sound, the owner's own), lowest priority. The
+                # friends' copy is made only when a friend first asks (api/evidence.py).
+                make_small_copy(result.path)
         except Exception:
             with self._mutex:
                 self._error = "A stay recording could not be saved. Check local storage."
@@ -359,23 +344,20 @@ class EncounterEvidence:
                 except Exception:
                     pass
 
-    def audio(
-        self, chunk: AudioChunk, events: list[AudioEvent],
-        mute: list[tuple[int, int]] | None = None,
-    ) -> None:
+    def audio(self, chunk: AudioChunk, events: list[AudioEvent]) -> None:
         """Events already use session offsets; PCM belongs to this analysis window.
 
         A sound clip covers pre_ms before a call and post_ms after it, which can
         reach into the previous and the next window. So each window's clips are cut
         when the next window arrives (or at close), from the contiguous windows kept.
-        mute lists session-time intervals with human voices; those samples are
-        silenced in the saved clip so people are never recorded.
+        The saved sound stays complete (the owner's choice, 11 Dec 2026); speech is silenced
+        only in copies that leave the PC (outgoing.py).
         """
-        self._audio_chunks.append((chunk, list(mute or [])))
+        self._audio_chunks.append(chunk)
         if self.stays:
             # One continuous track (gaps filled with silence): recordings around calls
             # get their full 5 s before, whatever the window boundaries.
-            self._sound.append(chunk.start_ms, chunk.pcm, chunk.sample_rate, mute)
+            self._sound.append(chunk.start_ms, chunk.pcm, chunk.sample_rate)
         pending, self._audio_pending = self._audio_pending, (chunk, list(events))
         if pending and pending[1]:
             if self.stays:
@@ -419,7 +401,7 @@ class EncounterEvidence:
         end = end_ms if end_ms is not None else min(stay.last_ms + POST_MS, max(self._sound.end_ms, stay.last_ms))
         temporary: Path | None = None
         try:
-            pcm, rate, muted = self._sound.slice(stay.start_ms, end)
+            pcm, rate = self._sound.slice(stay.start_ms, end)
             if not pcm:
                 raise ValueError("Empty sound recording")
             if not enough_space(self.store.root, self.reserve_bytes, len(pcm) + 4096):
@@ -432,9 +414,6 @@ class EncounterEvidence:
             os.link(temporary, target)
             temporary.unlink()
             temporary = None
-            if muted:
-                with self._mutex:
-                    self._muted_audio += 1
             self.store.complete(stay.evidence_id, {
                 "status": "ready", "relative_path": target.name, "duration_ms": end - stay.start_ms,
                 "actual_start_ms": stay.start_ms, "actual_end_ms": end,
@@ -442,7 +421,6 @@ class EncounterEvidence:
                 "message": (
                     f"Whole calling stretch{f', part {stay.part}' if stay.part > 1 else ''}: from 5 s before "
                     "the first call to 5 s after the last; receive clock."
-                    + (" Seconds with human voices were silenced." if muted else "")
                 ),
             })
             with self._mutex:
@@ -458,25 +436,22 @@ class EncounterEvidence:
             if temporary:
                 temporary.unlink(missing_ok=True)
 
-    def _audio_span(self, chunk: AudioChunk) -> tuple[AudioChunk, list[tuple[int, int]]]:
+    def _audio_span(self, chunk: AudioChunk) -> AudioChunk:
         """The kept windows that join up with chunk (no gap), as one PCM span."""
         kept = list(self._audio_chunks)
-        index = next((i for i, (c, _) in enumerate(kept) if c is chunk), None)
+        index = next((i for i, c in enumerate(kept) if c is chunk), None)
         if index is None:
-            return chunk, []
+            return chunk
         first = last = index
-        while first > 0 and abs(kept[first - 1][0].start_ms + kept[first - 1][0].duration_ms - kept[first][0].start_ms) <= 50:
+        while first > 0 and abs(kept[first - 1].start_ms + kept[first - 1].duration_ms - kept[first].start_ms) <= 50:
             first -= 1
-        while last + 1 < len(kept) and abs(kept[last][0].start_ms + kept[last][0].duration_ms - kept[last + 1][0].start_ms) <= 50:
+        while last + 1 < len(kept) and abs(kept[last].start_ms + kept[last].duration_ms - kept[last + 1].start_ms) <= 50:
             last += 1
         parts = kept[first:last + 1]
-        span = AudioChunk(
-            parts[0][0].start_ms, b"".join(c.pcm for c, _ in parts), parts[0][0].sample_rate, chunk.timing_note,
-        )
-        return span, [interval for _, mute in parts for interval in mute]
+        return AudioChunk(parts[0].start_ms, b"".join(c.pcm for c in parts), parts[0].sample_rate, chunk.timing_note)
 
     def _audio_clips(self, chunk: AudioChunk, events: list[AudioEvent]) -> None:
-        span, mute = self._audio_span(chunk)
+        span = self._audio_span(chunk)
         windows: dict[tuple[int, int], str] = {}
         for event in events:
             evidence_id: str | None = None
@@ -528,11 +503,6 @@ class EncounterEvidence:
                 if sample_end <= sample_start:
                     raise ValueError("Empty audio interval")
                 payload = chunk.pcm[sample_start * 2:sample_end * 2]
-                muted = _silenced(payload, chunk, actual_start, actual_end, mute or [])
-                if muted is not None:
-                    payload = muted
-                    with self._mutex:
-                        self._muted_audio += 1
                 if shutil.disk_usage(self.store.root).free < self.reserve_bytes + len(payload) + 4096:
                     raise OSError("Insufficient storage")
                 fd, name = tempfile.mkstemp(prefix=".audio-", suffix=".wav", dir=self.store.root)
@@ -564,8 +534,7 @@ class EncounterEvidence:
                     "duration_ms": duration,
                     "actual_start_ms": actual_start, "actual_end_ms": actual_end,
                     "audio_present": True, "mime_type": "audio/wav",
-                    "message": "Mono acoustic evidence; decoded sample clock anchored to server receive time."
-                    + (" Seconds with human voices were silenced." if muted is not None else ""),
+                    "message": "Mono acoustic evidence; decoded sample clock anchored to server receive time.",
                 })
                 with self._mutex:
                     self._audio_saved += 1
@@ -592,7 +561,6 @@ class EncounterEvidence:
             result.update({
                 "audio_clips_saved": self._audio_saved, "evidence_error": self._error,
                 "clips_with_people_masked": self._redacted_clips,
-                "audio_clips_with_voices_muted": self._muted_audio,
             })
         if self.stays:
             stay = self._video_stay

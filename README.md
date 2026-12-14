@@ -17,7 +17,7 @@ unless you post a visit to iNaturalist yourself.
 flowchart LR
   subgraph node[Sensor node: Raspberry Pi]
     cam[Camera] --> stream[RTSP stream]
-    mic[Audio HAT microphones] --> stream
+    mic[Audio HAT or USB microphone] --> stream
     bme[BME280 weather] --> queue[Readings queue]
     rain[Rain plate] --> queue
   end
@@ -28,6 +28,7 @@ flowchart LR
     db --> ui[Web interface: live, review, export]
   end
   falcon -- reads stream --> stream
+  ipcam[IP camera on the network] -- RTSP or RTSPS stream --> falcon
   falcon -- control and readings, signed --> queue
 ```
 
@@ -37,29 +38,35 @@ apart: the node outdoors and the computer indoors on the home network.
 ## What it does
 
 - **Live view** with detection boxes, and a feed of animal visits you can Confirm, Correct,
-  mark Unsure or Discard as they happen.
+  mark Unsure or Discard as they happen. Each source has a detection area, outlined on
+  Live, with a **Whole picture** switch.
 - **Review** by time window, species, status, session and score. Each visit gets one of
   Confirm, Correct (choose the right species), Unsure or Discard, with an optional note;
   one decision covers all frames of a visit, bulk actions cover many. Every decision is
   audited; model output is never overwritten.
 - **Hidden status**: visits FALCON sets aside by itself (glimpses, still objects, small or
-  uncertain detections, unidentified sounds) wait under *Hidden* in Review. Those you do not
-  review within 7 days are cleared.
+  uncertain detections) wait under *Hidden* in Review. Uncertain sound is not saved, nor a
+  picture visit at night whose best species score stays below 0.50.
+  Like every record, those you do not review within 7 days are cleared.
 - **Recordings**: one continuous recording per stay of an animal, from 5 seconds before the
   first detection until 15 seconds pass with nothing detected, with the microphone sound
   merged in. A sound record covers the whole stretch in which a bird keeps calling.
   Pictures, crops and spectrograms appear on every review card.
 - **Sound names**: BirdNET listens twice, to the sound as received and to a cleaned copy;
   the cleaned pass is a second opinion. Birds are named by sound only if they are on the
-  regional list; other calls are kept as *Unidentified sound* for review. The two sound
+  regional list; other calls are not saved. The two sound
   lists in this release are built for North India (the birds BirdNET listens for) and
   Rajasthan (the birds it names).
-- **Retention**: recordings of visits you Confirm or Correct are kept. Recordings of
-  discarded visits are removed one to two hours after the decision, all others after
-  60 days; the record, its picture and its details stay. Visits FALCON hid by itself that
-  you never reviewed are cleared completely after 7 days.
+- **Retention**: visits you Confirm or Correct are kept for good. Discarded ones lose
+  their recording one to two hours after the decision (Undo works until then) and are
+  removed completely the next night, after one log line about each. Visits and sound
+  bouts you never review, shown or hidden, are removed completely after 7 days. Unsure
+  ones keep the record; their recording goes after 60 days.
 - **Post to iNaturalist**: a confirmed or corrected visit is posted only when you press
-  Post, with your own iNaturalist account and key. You choose the pictures and the sound.
+  Post, with your own iNaturalist account and key. You choose the pictures and the sound,
+  as recorded or improved with sliders, and the description asks the community to confirm
+  or correct the identification. A visit can be posted again after you delete its
+  observation on iNaturalist.
 - **Status line**: one line under the top bar says when a page is loading, when FALCON is
   slow to answer, and when the connection is lost.
 - **Phone layout**: every page works on a phone, with records opening full screen.
@@ -74,15 +81,35 @@ apart: the node outdoors and the computer indoors on the home network.
 - **Media tests**: try it on any photo, video or sound recording.
 - Private remote access through Tailscale.
 
-## What is new in FALCON 2.0
+## Privacy
 
-- One continuous recording per stay with the microphone sound, instead of 10-second clips.
-- Review with Confirm, Correct, Unsure, Discard and notes, a Hidden status and a phone layout.
-- Clearing of hidden visits after 7 days, and the retention rules above.
-- Posting confirmed visits to iNaturalist on your own press, with your own key.
-- Sound names limited to the regional bird list, and two-pass listening.
-- One status line for loading, slow answers and a lost connection.
-- Licence: AGPL version 3 with additional terms (see below).
+- **Mask people** is on by default: a person in the picture is masked with a gray box in
+  the live picture, the review images and the saved recordings.
+- Recordings stay complete on your own computer, voices included.
+- The friends' copy and the Camtrap DP export go through a speech detector, which silences
+  detected speech.
+- In an iNaturalist post, **Original** sound has detected speech silenced. **Improved**
+  leaves the choice to you: the voice range turned down over the whole part, or left as
+  recorded. The preview plays exactly what is posted, and the page asks you to listen
+  first.
+- Without the speech detector, or when it fails, shared copies and the export carry no
+  sound, and the posting page says the sound was not checked.
+- These are best-effort masks, not a guarantee that no person or voice is ever shared.
+
+## What is new in FALCON 2.1
+
+- An IP camera (RTSP or RTSPS, H.265) as a node's picture, a USB microphone on the node,
+  and a detection area per source.
+- Recordings at home now keep voices (2.0 silenced them in saved sound); detected speech is
+  silenced in the friends' copy, the Camtrap DP export and an iNaturalist post with
+  Original sound.
+- Posting with improved sound and pictures, posting again, and a new description.
+- Review with Original, Clean and Improved sound, filters in the page address, and Seen
+  and heard; Summary numbers open their Review list.
+- New keep rules: uncertain sound and night pictures below 0.50 are not saved; discards go
+  each night; untouched records go after 7 days.
+
+Everything, with upgrade steps: [CHANGELOG.md](CHANGELOG.md).
 
 ## Quick start
 
@@ -113,7 +140,7 @@ You need at least one sensor. Any of these works:
 | **The FALCON Pi node** (camera, microphones, weather, rain) | Write Raspberry Pi OS Lite with Raspberry Pi Imager, then run `python3 node/sdcard/prepare_sdcard.py <bootfs drive>`. Put the card in the Pi: it installs itself and starts streaming. Or run `sudo bash node/install.sh` on the Pi. |
 | A Raspberry Pi with only some of the parts | Same as above: the node finds what is attached. A weather-only or microphone-only node works too. |
 | A Linux computer with a USB webcam or microphone | `sudo bash node/install.sh` on that computer: it becomes a sensor node. |
-| An IP camera (RTSP), e.g. TP-Link Tapo | FALCON → **Sensors** → *IP camera*: enter its stream address and account. |
+| An IP camera (RTSP or RTSPS), e.g. TP-Link Tapo | FALCON → **Sensors** → *IP camera*: enter its stream address and account. A node can use it as its picture (the node's **Camera** tab) while the node gives the sound and weather. |
 
 Then in FALCON open **Sensors → Add sensor node**, enter the node's address and the pairing
 key printed by its installer, and press **Start observing** on **Live**.
@@ -134,6 +161,7 @@ All of these are also inside FALCON: open **Help** in the menu (with search acro
 
 | Guide | For |
 | --- | --- |
+| [Changelog](CHANGELOG.md) | What changed in each release, and how to upgrade |
 | [User guide](docs/USER_GUIDE.md) | Using the web interface: Live, Review, Summary, Sensors, Export |
 | [Inference node install](docs/INSTALL.md) | Installing, auto-start, updates, WSL |
 | [Sensor node](docs/SENSOR_NODE.md) | Setting up and connecting the Raspberry Pi node |
@@ -142,7 +170,7 @@ All of these are also inside FALCON: open **Help** in the menu (with search acro
 | [Operations](docs/OPERATIONS.md) | Where data is kept, backups, troubleshooting |
 | [Architecture](docs/ARCHITECTURE.md) | How the parts fit together; APIs |
 | [Remote access](docs/REMOTE_ACCESS.md) · [Security](SECURITY.md) | Private access and the trust model |
-| [Model licenses](docs/model-licenses.md) | Licenses of the models (BirdNET is non-commercial) |
+| [Model licenses](docs/model-licenses.md) | Licenses of the models (BirdNET is non-commercial); the speech detector file |
 
 ## How the identification works
 
@@ -177,11 +205,15 @@ Direct pushes to `main` are refused.
 
 ## Status
 
-FALCON is a working prototype. Build 1 (tag `v1.0`) was put together between 27 October and
-10 November 2026 in a backyard in Kota, Rajasthan; build 2 (release 2.0) followed in November
-2026. Its node has watched one water bowl there since the evening of 7 November 2026. The sensor node is a Raspberry Pi 4 with a
-USB infrared webcam, the audio HAT, a BME280 and a rain plate in a plastic junction box on
-one PoE cable. The inference node is a Windows PC (WSL2) with an NVIDIA GPU.
+FALCON is a working prototype. Build 1 (tag `v1.0`) was put together between 27 October
+and 10 November 2026 in a backyard in Kota, Rajasthan. Release 2.0 of the software
+followed on 26 November 2026 and release 2.1 on 14 December 2026. A node has watched one
+water bowl there since the evening of 7 November 2026. Build 1's node is a Raspberry Pi 4
+with a USB infrared webcam, the audio HAT, a BME280 and a rain plate in a plastic junction
+box on one PoE cable; it stays supported. Build 2 has been in the yard since 10 December
+2026: the same Raspberry Pi and sensors, with the picture from a CP Plus 8-megapixel (4K)
+network camera powered over its network cable, sending H.265 over RTSPS, and the sound
+from a USB microphone. The inference node is a Windows PC (WSL2) with an NVIDIA GPU.
 
 Not done yet: the 3D-printed enclosure in [hardware/](hardware/) has never been printed,
 Jetson packaging is not done, the Camtrap DP export validates against the standard but
@@ -212,6 +244,6 @@ words:
 The code up to and including commit `f6e2995`, which contains release `v1.0`, was
 published under the Apache License 2.0 and stays available under that license.
 
-The models (MegaDetector, BioCLIP, BirdNET), MediaMTX, the Waveshare audio HAT mixer file
-and iNaturalist taxonomy keep their own licenses and attribution; see
-[docs/model-licenses.md](docs/model-licenses.md) and [NOTICE](NOTICE).
+The models (MegaDetector, BioCLIP, BirdNET, the Silero speech detector), MediaMTX, the
+Waveshare audio HAT mixer file and iNaturalist taxonomy keep their own licenses and
+attribution; see [docs/model-licenses.md](docs/model-licenses.md) and [NOTICE](NOTICE).

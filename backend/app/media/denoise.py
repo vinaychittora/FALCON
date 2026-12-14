@@ -4,11 +4,13 @@
 # the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
 """Noise reduction for live listening only (never for BirdNET or saved clips).
 
-The streaming form of the clip "Clean" (sound_cleanup.py, v2), so Live and Review sound
-alike (14 Nov 2026: the old live gate sounded muffled and underwater):
-1. band-pass about 150 Hz - 6 kHz,
+The streaming form of the clip "Clean" (sound_cleanup.clean_to_play), so Live and Review
+sound alike (14 Nov 2026: the old live gate sounded muffled and underwater):
+1. the 250 Hz low cut (household and traffic rumble, 11 Dec 2026) and the roll-off
+   above 6 kHz,
 2. soft spectral gate: the noise profile is the quietest 0.75 s of the last 10 s
-   (200-4,000 Hz energy, never frames within 6 dB of the loudest), re-measured four
+   (200-4,000 Hz energy, never frames within 6 dB of the loudest nor frames that are
+   more than a tenth exact zero, such as gaps filled with silence), re-measured four
    times a second; the gate mask is smoothed over about 100 ms and 750 Hz and lowers
    noise by about 12 dB, never to zero,
 3. a soft limiter at -1 dBFS. The clip Clean also raises the level (+20 dB at most);
@@ -23,12 +25,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from app.media.sound_cleanup import (
-    BAND,
     CEILING,
     FLOOR,
     FREQ_SMOOTH_HZ,
+    LOW_CUT_HZ,
     THRESHOLD,
     TIME_SMOOTH_S,
+    band_gain,
     noise_profile,
 )
 
@@ -45,15 +48,13 @@ class Denoiser:
         self.norm = float((self.window**2).sum() / HOP)  # overlap-add gain (1.5)
         frequencies = np.fft.rfftfreq(FRAME, 1 / rate)
         self.frequencies = frequencies
-        low, high = BAND
-        high_pass = np.clip(frequencies / low, 0, 1) ** 2
-        low_pass = np.where(frequencies <= high, 1.0, np.clip(1 - (frequencies - high) / high, 0, 1) ** 2)
-        self.band = (high_pass * low_pass).astype(np.float32)
+        self.band = band_gain(frequencies, LOW_CUT_HZ).astype(np.float32)
         self.bins = max(1, int(FREQ_SMOOTH_HZ / (rate / FRAME)))
         frames = max(1, int(TIME_SMOOTH_S * rate / HOP))
         self.look = frames // 2  # frames the centred time smoothing looks ahead
         self.width = 2 * self.look + 1
         self.history: deque[NDArray[np.float32]] = deque(maxlen=int(HISTORY_SECONDS * rate / HOP))
+        self.silent: deque[bool] = deque(maxlen=int(HISTORY_SECONDS * rate / HOP))
         self.spectra: deque[NDArray[np.complex64]] = deque()
         self.signals: deque[NDArray[np.float32]] = deque()
         self.noise: NDArray[np.float32] | None = None
@@ -68,7 +69,9 @@ class Denoiser:
     def _profile(self) -> None:
         span = int(0.75 * self.rate / HOP)
         if len(self.history) >= span:
-            self.noise = noise_profile(np.array(self.history), self.frequencies, self.rate)
+            self.noise = noise_profile(
+                np.array(self.history), self.frequencies, self.rate, exclude=np.array(self.silent),
+            )
 
     def process(self, pcm: bytes) -> bytes:
         """16-bit mono PCM in, cleaned PCM out (delayed by about latency_ms)."""
@@ -77,6 +80,7 @@ class Denoiser:
         out: list[NDArray[np.float32]] = []
         while len(self.pending) >= FRAME:
             spectrum = np.fft.rfft(self.pending[:FRAME] * self.window).astype(np.complex64)
+            self.silent.append(int(np.count_nonzero(self.pending[:FRAME] == 0)) > FRAME // 10)
             self.pending = self.pending[HOP:]
             magnitude = np.abs(spectrum).astype(np.float32)
             self.history.append(magnitude)

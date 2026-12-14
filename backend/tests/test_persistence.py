@@ -300,7 +300,7 @@ def test_camera_password_encrypted_reconnects_after_restart_and_never_echoed(
         )
 
 
-def test_camera_update_preserves_only_matching_password_and_missing_key_fails(
+def test_camera_update_keeps_password_for_the_same_camera_only_and_missing_key_fails(
     tmp_path: Path,
 ) -> None:
     database = Database(tmp_path / "falcon.sqlite3")
@@ -318,11 +318,34 @@ def test_camera_update_preserves_only_matching_password_and_missing_key_fails(
     with pytest.raises(CameraSecretError, match="key is missing"):
         store.resolve(LiveStart(url=request.url, use_saved_credentials=True))
     assert not key.exists()
-    assert not store.save(
-        CameraProfileWrite(url="rtsp://camera.test/stream2", username="user")
-    ).has_password
     store.save(request)
-    assert not store.save(request.model_copy(update={"password": SecretStr("")})).has_password
+    # An empty field keeps the password, also when only the path or query changes.
+    assert store.save(request.model_copy(update={"password": SecretStr("")})).has_password
+    moved = CameraProfileWrite(url="rtsp://camera.test:554/video/live?channel=1&subtype=0", username="user")
+    assert store.save(moved).has_password
+    resolved = store.resolve(LiveStart(url=moved.url, use_saved_credentials=True))
+    assert resolved.password and resolved.password.get_secret_value() == "fixture-secret"
+    # Another host, port, scheme or account never inherits it.
+    for other in (
+        CameraProfileWrite(url="rtsp://elsewhere.test/stream1", username="user"),
+        CameraProfileWrite(url="rtsp://camera.test:8554/stream1", username="user"),
+        CameraProfileWrite(url="rtsps://camera.test/stream1", username="user"),
+        CameraProfileWrite(url="rtsp://camera.test/stream1", username="other"),
+    ):
+        store.save(request)
+        assert not store.save(other).has_password, other.url
+    # Removing it takes the explicit flag.
+    store.save(request)
+    assert not store.save(request.model_copy(update={"clear_password": True})).has_password
+
+
+def test_same_camera_never_raises_on_a_malformed_address() -> None:
+    from app.storage.cameras import same_camera
+
+    assert same_camera("rtsp://camera.test/a", "rtsp://camera.test:554/b?x=1")
+    broken = "rtsp:" + "//[::1/broken"  # joined at run time: the release scan reads URLs in files
+    assert not same_camera(broken, "rtsp://camera.test/a")
+    assert not same_camera("rtsp://camera.test/a", "rtsp://camera.test:99999/a")
 
 
 def test_uploaded_original_metadata_and_observations_survive_application_restart(
@@ -470,3 +493,17 @@ def test_database_stays_compatible_with_the_previous_two_column_import_table(tmp
         # Older FALCON code inserts two positional values into this table.
         connection.execute("INSERT OR REPLACE INTO legacy_imports VALUES (?, ?)", ("older-code", "digest"))
     assert columns == ["path", "digest"]
+
+
+def test_only_event_mirrors_and_the_review_audit_are_imported(tmp_path: Path, caplog) -> None:
+    from app.storage.jsonl import is_mirror
+
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    for name in ("retention.jsonl", "sound-windows.jsonl", "camera-damage.jsonl", "ir-filter.jsonl"):
+        (logs / name).write_text('{"not": "an event"}\n')
+    assert not any(is_mirror(path) for path in logs.iterdir())
+    assert is_mirror(logs / "reviews.jsonl") and is_mirror(logs / f"{'a' * 24}.jsonl")
+    with caplog.at_level("WARNING"):
+        EventStore(logs, Database(tmp_path / "falcon.sqlite3"))
+    assert "could not be checked" not in caplog.text

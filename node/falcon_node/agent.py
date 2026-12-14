@@ -35,6 +35,7 @@ def microphone_retry_delay(failures: int) -> float:
 
 
 MIC_MIN_GAP = 5.0  # never two microphone reopenings within this many seconds
+MIC_CHECK_SECONDS = 5.0  # how often MICROPHONE=auto looks for a USB microphone coming or going
 
 
 class Channel:
@@ -302,8 +303,12 @@ class StreamSupervisor(threading.Thread):
         )
 
     def run(self) -> None:
+        next_microphone_check = time.monotonic() + MIC_CHECK_SECONDS
         while not self.stop_event.is_set():
             try:
+                if time.monotonic() >= next_microphone_check:
+                    next_microphone_check = time.monotonic() + MIC_CHECK_SECONDS
+                    self.agent.check_microphone()
                 self.step()
                 self.check_night()
             except Exception:
@@ -333,6 +338,7 @@ class Agent:
         )
         self.camera: media.Camera | None = None
         self.microphone: media.Microphone | None = None
+        self._microphone_candidate: media.Microphone | None = None
         self.climate: tuple[int, str] | None = None
         self.rain: RainPlate | None = None
         if detect:
@@ -435,6 +441,8 @@ class Agent:
             "microphone": {
                 "present": self.microphone is not None, "enabled": self.state.components["microphone"],
                 "description": self.microphone.description if self.microphone else None,
+                # hat | usb | other; the PC names the microphone from "description".
+                "kind": self.microphone.kind if self.microphone else None,
             },
             "climate": {
                 "present": self.climate is not None, "enabled": self.state.components["climate"],
@@ -463,7 +471,9 @@ class Agent:
             "camera_settings": self.state.camera.public(),
             "microphone_settings": {
                 "audio_channel": self.state.microphone.audio_channel,
-                "audio_gain_percent": self.state.microphone.audio_gain_percent,
+                # The gain of the microphone in use: FALCON's slider shows and sets it.
+                "audio_gain_percent": self.state.microphone.gain_for(self.microphone)
+                if self.microphone else self.state.microphone.audio_gain_percent,
             },
             "last_reading": self.sampler.last_reading,
             "readings_queued": len(self.spool),
@@ -529,14 +539,42 @@ class Agent:
         return self.camera_picture()
 
     def update_microphone(self, changes: dict[str, Any]) -> None:
+        changes = dict(changes)
+        # FALCON's gain slider sets the gain of the microphone in use: the HAT keeps its
+        # own value and a USB microphone its own, so swapping microphones keeps both.
+        if "audio_gain_percent" in changes:
+            changes[self.state.microphone.gain_field(self.microphone)] = changes.pop("audio_gain_percent")
         self.state.microphone = self.state.microphone.updated(changes)
         self.state.save()
-        gain = self.state.microphone.audio_gain_percent
+        gain = self.state.microphone.gain_for(self.microphone) if self.microphone else None
         # A gain change alone applies live, so someone listening hears it while
         # dragging; restarting the stream would cut the sound (and can stall the HAT).
-        if set(changes) == {"audio_gain_percent"} and self.microphone is not None and gain is not None:
+        if set(changes) <= {"audio_gain_percent", "usb_gain_percent"} and self.microphone is not None and gain is not None:
             if media.apply_gain(self.microphone, gain):
                 return
+        self.stream.restart("microphone")
+
+    def check_microphone(self) -> None:
+        """With MICROPHONE=auto: follow a USB microphone being plugged in or pulled out.
+
+        A change counts after two checks in a row agree (about 10 s), so a loose plug
+        does not toggle the sound; then one log line and only the microphone restarts."""
+        if self.config.microphone.strip().lower() != "auto":
+            return
+        found = media.detect_microphone(self.config.microphone, self.config.microphone_channels)
+        # An empty or failed listing (arecord slow or timed out, a busy Pi) never takes
+        # the microphone away: the running capture has its own retries.
+        if found is None or found == self.microphone:
+            self._microphone_candidate = None
+            return
+        if found != self._microphone_candidate:
+            self._microphone_candidate = found
+            return
+        old, self.microphone, self._microphone_candidate = self.microphone, found, None
+        log.info(
+            "Microphone changed: %s -> %s",
+            old.description if old else "none", found.description if found else "none",
+        )
         self.stream.restart("microphone")
 
     def pull(self, ack: list[str], limit: int) -> dict[str, Any]:

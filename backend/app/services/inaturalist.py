@@ -16,8 +16,10 @@ from __future__ import annotations
 import base64
 import io
 import json
+import logging
 import re
 import threading
+import wave
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -29,7 +31,18 @@ import httpx
 import numpy as np
 from PIL import Image
 
+from app.media.picture_improve import Look, improve_rgb
+from app.media.sound_improve import Improve, improved_wav
 from app.schemas import AudioEvent, VisualEvent
+from app.services.outgoing import (
+    DETECT_RATE,
+    POSTING_UNCHECKED_NOTE,
+    already_cut,
+    detector_ready,
+    silence_wav,
+    speech_in_samples,
+    within,
+)
 from app.storage.database import Database
 from app.storage.jsonl import adapter
 from app.storage.observation_context import enrich_events
@@ -37,10 +50,13 @@ from app.storage.observation_context import enrich_events
 API = "https://api.inaturalist.org/v1"
 SITE = "https://www.inaturalist.org"
 INDIA = ZoneInfo("Asia/Kolkata")
+LOG = logging.getLogger(__name__)
 POSITIONAL_ACCURACY_M = 10
 GEOPRIVACY = "obscured"
 TAGS = "camera trap, FALCON"
 DAILY_CAP = 20
+SET_ASIDE_FILE = "inat-posts-set-aside.jsonl"
+YOUNG_POST = timedelta(minutes=2)
 MAX_FRAMES = 3   # suggested photos
 MAX_PHOTOS = 3   # pictures per post, chosen by the owner (1 to 3)
 SOUND_MAX_S = 60.0          # longest sound posted
@@ -48,7 +64,14 @@ SOUND_PAD_S = 3.0           # around the calls BirdNET heard
 SOUND_WINDOW_MAX_S = 180.0  # the part of the recording offered for trimming
 FILMSTRIP_MAX = 120
 FILMSTRIP_SIZE = (160, 90)
+# The note under every post's own lines: the links (13 Dec 2026). The note before it said
+# "confirmed by me", which on iNaturalist is the community's to say; a stored note that is
+# exactly that old default reads as the new one (the owner's own words stay as written).
 DEFAULT_NOTE = (
+    "About FALCON: https://mhtr.in/falcon/\n"
+    "Source code: https://github.com/vinaychittora/FALCON"
+)
+OLD_DEFAULT_NOTE = (
     "Recorded by FALCON, an experimental open-source station that monitors wildlife and "
     "biodiversity at a fixed location, here my backyard. Species identification confirmed by me.\n"
     "https://mhtr.in/falcon/\n"
@@ -90,7 +113,9 @@ class PostingSettings:
             data = json.loads(self.path.read_text())
         except (OSError, ValueError):
             data = {}
-        return {"note": data.get("note") or DEFAULT_NOTE, "spots": data.get("spots") or {}}
+        note = data.get("note")
+        return {"note": DEFAULT_NOTE if not note or note == OLD_DEFAULT_NOTE else note,
+                "spots": data.get("spots") or {}}
 
     def _write(self, data: dict[str, Any]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -269,6 +294,37 @@ class INaturalistClient:
             record = record[0]
         return int(record["id"])
 
+    def observation_gone(self, observation_id: int) -> bool | None:
+        """Whether an observation FALCON posted is no longer on iNaturalist (the owner deleted it):
+        True when the public API answers 404, or 200 with no result, for that number; False
+        when it answers with that observation; None when that cannot be told (no answer within
+        5 s, another status, an odd body). Asked of api.inaturalist.org/v1/observations/N, the
+        documented interface this client already uses. Its index can lag a deletion by a
+        little: that only shows "still there" a little longer (the safe side; Check again).
+        The site's undocumented observations/N.json was not chosen: if it were retired it
+        would answer 404 for every observation, which would read as "gone" and could make a
+        duplicate. A read only, without the owner's key; FALCON never deletes or changes anything there."""
+        number = int(observation_id)
+        try:
+            with httpx.Client(base_url=self.base, transport=self.transport, timeout=5,
+                              headers={"User-Agent": "FALCON field station (open source)"}) as client:
+                response = client.get(f"/observations/{number}")
+        except httpx.HTTPError:
+            return None
+        if response.status_code == 404:
+            return True
+        if response.status_code != 200:
+            return None
+        try:
+            body = response.json()
+        except ValueError:
+            return None
+        results = body.get("results") if isinstance(body, dict) else None
+        if not isinstance(results, list):
+            return None
+        if any(isinstance(r, dict) and str(r.get("id")) == str(number) for r in results):
+            return False
+        return True if not results and body.get("total_results") in (0, None) else None
     def attach(self, token: str, kind: str, observation_id: int, filename: str, data: bytes, mime: str) -> None:
         path, field = ("/observation_photos", "observation_photo") if kind == "photo" else \
             ("/observation_sounds", "observation_sound")
@@ -284,12 +340,6 @@ class INaturalistClient:
 
 
 # ------------------------------------------------------------------ frames and sound
-
-def _sharpness(rgb: np.ndarray) -> float:
-    gray = rgb.mean(axis=2)
-    lap = gray[1:-1, 1:-1] * 4 - gray[:-2, 1:-1] - gray[2:, 1:-1] - gray[1:-1, :-2] - gray[1:-1, 2:]
-    return float(lap.var()) if lap.size else 0.0
-
 
 def decode_frame(path: Path, second: float) -> np.ndarray | None:
     import av
@@ -327,11 +377,13 @@ def parse_crop(values: Any) -> Crop | None:
 
 
 def render_still(rgb: np.ndarray, box: tuple[float, float, float, float] | None,
-                 captured: datetime, crop: Crop | None = None, others: list[Box] | None = None) -> bytes:
+                 captured: datetime, crop: Crop | None = None, others: list[Box] | None = None,
+                 look: Look | None = None) -> bytes:
     """A chosen frame: the whole picture at recording resolution unless the owner cropped
-    it, with the mark in a corner that covers no animal, and EXIF capture time."""
+    it, the owner's picture sliders on the crop (if any), the mark in a corner that covers no
+    animal, and EXIF capture time."""
     return render_photo(rgb, box or (0.45, 0.45, 0.55, 0.55), captured, whole=crop is None, crop=crop,
-                        others=others, primary_known=box is not None)
+                        others=others, primary_known=box is not None, look=look)
 
 
 def extract_wav(path: Path, start: float, end: float, rate: int = 48000) -> bytes:
@@ -407,6 +459,30 @@ def recording_seconds(path: Path) -> float | None:
     while len(_LENGTHS) > 64:
         _LENGTHS.pop(next(iter(_LENGTHS)))
     return length
+
+
+_RATES: dict[str, float] = {}
+
+
+def recording_fps(path: Path) -> float | None:
+    """Pictures per second of a recording, as its video stream states (remembered per file)."""
+    key = str(path)
+    if key in _RATES:
+        return _RATES[key]
+    import av
+
+    try:
+        with av.open(key) as container:
+            stream = container.streams.video[0]
+            rate = stream.average_rate or stream.guessed_rate
+    except (OSError, IndexError, ValueError, av.FFmpegError):
+        return None
+    if not rate or not 1 <= float(rate) <= 240:
+        return None
+    _RATES[key] = round(float(rate), 3)
+    while len(_RATES) > 64:
+        _RATES.pop(next(iter(_RATES)))
+    return _RATES[key]
 
 
 def filmstrip(path: Path, start: float, end: float) -> tuple[bytes, list[float]]:
@@ -527,7 +603,7 @@ def mark_corner(
 def render_photo(
     rgb: np.ndarray, box: tuple[float, float, float, float], captured: datetime,
     whole: bool = False, crop: Crop | None = None, others: list[Box] | None = None,
-    primary_known: bool = True,
+    primary_known: bool = True, look: Look | None = None,
 ) -> bytes:
     """JPEG crop (or the whole picture) with a faint FALCON mark in the corner farthest
     from the animal, and EXIF capture time with offset. No GPS is written. Time and
@@ -538,7 +614,10 @@ def render_photo(
         right, bottom = max(left + 1, int(crop[2] * width)), max(top + 1, int(crop[3] * height))
     else:
         left, top, right, bottom = (0, 0, width, height) if whole else crop_window(box, width, height)
-    image = Image.fromarray(np.ascontiguousarray(rgb[top:bottom, left:right])).convert("RGBA")
+    part = np.ascontiguousarray(rgb[top:bottom, left:right])
+    if look is not None:  # crop first, then the owner's sliders; neutral sliders return the same array
+        part = improve_rgb(part, look)
+    image = Image.fromarray(part).convert("RGBA")
     w, h = image.size
 
     def in_picture(b: Box) -> Box:
@@ -601,13 +680,64 @@ class PostingService:
         self._fields: dict[str, int | None] | None = None
         self._strips: dict[str, tuple[bytes, list[float]]] = {}
         self._spectra: dict[str, bytes] = {}
+        self._speech: dict[tuple[str, int, float, float], list[tuple[float, float]] | None] = {}
         with database.connection() as connection:
             connection.execute(
                 "CREATE TABLE IF NOT EXISTS inat_posts ("
                 "encounter_id TEXT PRIMARY KEY, observation_id INTEGER NOT NULL, url TEXT NOT NULL, "
                 "taxon_id INTEGER, scientific_name TEXT, posted_at TEXT NOT NULL, payload TEXT NOT NULL)"
             )
+            # Earlier posts of a visit that the owner deleted on iNaturalist and posted again: kept.
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS inat_posts_earlier ("
+                "encounter_id TEXT NOT NULL, observation_id INTEGER NOT NULL, url TEXT NOT NULL, "
+                "taxon_id INTEGER, scientific_name TEXT, posted_at TEXT NOT NULL, payload TEXT NOT NULL, "
+                "found_removed_at TEXT NOT NULL)"
+            )
+        self._earlier_from_set_aside(settings.path.parent.parent / "state" / SET_ASIDE_FILE)
 
+    def _earlier_from_set_aside(self, path: Path) -> None:
+        """Posts set aside by hand before posting again existed (13 Dec 2026: one row of
+        inat_posts moved to data/state/inat-posts-set-aside.jsonl on the owner's word) are kept as
+        earlier posts, once each; the file itself is left as it is. Nothing here may stop
+        FALCON from starting: any trouble is logged in one line and passed over."""
+        try:
+            text = path.read_text("utf-8")
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            LOG.warning("Earlier posts set aside could not be read: %s", type(exc).__name__)
+            return
+        kept = skipped = 0
+        for raw in text.splitlines():
+            if not raw.strip():
+                continue
+            try:
+                line = json.loads(raw)
+                row = line.get("row") if isinstance(line, dict) and line.get("table") == "inat_posts" else None
+                if not isinstance(row, dict) or not row.get("encounter_id") or row.get("observation_id") is None:
+                    skipped += 1
+                    continue
+                payload = row.get("payload")
+                with self.database.connection() as connection:
+                    if connection.execute(
+                        "SELECT 1 FROM inat_posts_earlier WHERE encounter_id=? AND observation_id=?",
+                        (str(row["encounter_id"]), int(row["observation_id"])),
+                    ).fetchone():
+                        continue
+                    connection.execute(
+                        "INSERT INTO inat_posts_earlier VALUES (?,?,?,?,?,?,?,?)",
+                        (str(row["encounter_id"]), int(row["observation_id"]), str(row.get("url") or ""),
+                         row.get("taxon_id"), row.get("scientific_name"), str(row.get("posted_at") or ""),
+                         payload if isinstance(payload, str) else json.dumps(payload if payload is not None else {}),
+                         str(line.get("set_aside_at") or "")),
+                    )
+                kept += 1
+            except Exception as exc:  # noqa: BLE001 - the start must go on
+                skipped += 1
+                LOG.warning("A line of the earlier posts set aside was passed over: %s", type(exc).__name__)
+        if kept or skipped:
+            LOG.info("Earlier posts set aside: %d kept, %d passed over", kept, skipped)
     # -- key
     def paste_key(self, token: str) -> dict[str, Any]:
         # The whole text of inaturalist.org/users/api_token may be pasted: pick the key out.
@@ -747,6 +877,8 @@ class PostingService:
             # The owner may pick a frame anywhere in this recording (with a warning on the
             # page outside the visit's own part); from 19 Nov.
             "pick_range": [0.0, round(length, 3)] if length else [start_s, end_s],
+            # One arrow press is one picture of this recording (stays are 20 fps, older 15).
+            "fps": recording_fps(path),
         }
 
     def filmstrip(self, visit: Visit) -> tuple[bytes, list[float]]:
@@ -803,9 +935,9 @@ class PostingService:
                 boxes.append(tuple(float(v) for v in value))  # type: ignore[arg-type]
         return boxes
 
-    def photo(self, visit: Visit, event_id: str, crop: Crop | None = None) -> bytes:
-        """A chosen frame as posted: the whole frame, or the owner's crop of it. The
-        stored frame and recording are never changed."""
+    def photo(self, visit: Visit, event_id: str, crop: Crop | None = None, look: Look | None = None) -> bytes:
+        """A chosen frame as posted: the whole frame, or the owner's crop of it, with the owner's
+        picture sliders when Improved. The stored frame and recording are never changed."""
         picked = self._picked(visit, event_id)
         if picked:
             second, near = picked
@@ -820,7 +952,7 @@ class PostingService:
             offset = second - (near_clip[1] if near_clip else second)
             box = near.bbox_norm if abs(offset) < 1.5 else None
             others = self.boxes_at(near, near.timestamp_ms + round(offset * 1000))
-            return render_still(rgb, box, captured, crop, others)
+            return render_still(rgb, box, captured, crop, others, look)
         frame = next((f for f in visit.frames if f.event_id == event_id), None)
         place = self._clip_for(frame) if frame else None
         if frame is None or place is None:
@@ -829,7 +961,8 @@ class PostingService:
         if rgb is None:
             raise PostingError("That frame could not be read from the recording")
         captured = datetime.fromisoformat(frame.captured_at) if frame.captured_at else self.clock()
-        return render_still(rgb, frame.bbox_norm, captured, crop, self.boxes_at(frame, frame.timestamp_ms, frame.event_id))
+        return render_still(rgb, frame.bbox_norm, captured, crop,
+                            self.boxes_at(frame, frame.timestamp_ms, frame.event_id), look)
 
     def _evidence(self, evidence_id: str) -> dict[str, Any] | None:
         with self.database.connection() as connection:
@@ -862,11 +995,13 @@ class PostingService:
         calls = self._calls(visit)
         source: dict[str, Any] | None = None
         clip = self.clip(visit)
+        saved: dict[str, Any] = {}
         if clip:
             video = self._evidence(clip["evidence_id"]) or {}
             if video.get("audio_present") and video.get("actual_start_ms") is not None:
                 length = (video.get("duration_ms") or 0) / 1000 or clip["end_s"] + 5
                 start = max(0.0, clip["start_s"] - 2)
+                saved = video
                 source = {"kind": "video", "evidence_id": clip["evidence_id"], "path": clip["path"],
                           "origin_ms": int(video["actual_start_ms"]),
                           "window": [round(start, 3), round(min(length, clip["end_s"] + 2, start + SOUND_WINDOW_MAX_S), 3)]}
@@ -875,6 +1010,7 @@ class PostingService:
                 summary = next((s for s in call.evidence_summaries if s.media_kind == "audio" and s.status == "ready"), None)
                 record = self._evidence(summary.evidence_id) if summary else None
                 if summary and record and record.get("actual_start_ms") is not None:
+                    saved = record
                     source = {"kind": "audio", "evidence_id": summary.evidence_id,
                               "path": self.evidence_root / record["relative_path"],
                               "origin_ms": int(record["actual_start_ms"]),
@@ -894,10 +1030,18 @@ class PostingService:
             end = min(w1, max(h["end"] for h in heard) + SOUND_PAD_S, start + SOUND_MAX_S)
         else:
             start, end = w0, min(w1, w0 + SOUND_MAX_S)
-        source.update(heard=heard, trim=[round(start, 3), round(end, 3)], include=bool(heard))
+        # Records saved before 11 Dec 2026 had voices silenced at home.
+        source.update(heard=heard, trim=[round(start, 3), round(end, 3)], include=bool(heard),
+                      already_cut=already_cut(saved.get("message")))
         return source
 
-    def sound_wav(self, visit: Visit, start: float, end: float, rate: int = 48000) -> bytes:
+    def sound_wav(self, visit: Visit, start: float, end: float, rate: int = 48000,
+                  improve: Improve | None = None) -> bytes:
+        """The trimmed sound exactly as it is posted. The preview on the posting page
+        plays this same copy, so what the owner hears is what leaves. Original (improve None):
+        speech stretches silenced. Improved: the owner's sliders (media/sound_improve.py); the
+        voice range turned down over the whole part or left as recorded (the Voices switch),
+        not steered by the speech stretches."""
         source = self.sound_source(visit)
         if source is None:
             raise PostingError("This visit has no saved sound")
@@ -906,18 +1050,52 @@ class PostingService:
             raise PostingError("The trimmed part must lie inside the visit's sound")
         if end - start > SOUND_MAX_S + 0.01:
             raise PostingError(f"Trim the sound to at most {int(SOUND_MAX_S)} seconds")
-        return extract_wav(Path(source["path"]), start, end, rate)
+        wav = extract_wav(Path(source["path"]), start, end, rate)
+        if improve is not None:
+            return improved_wav(wav, improve)
+        speech = self.speech_spans(source)
+        return wav if speech is None else silence_wav(wav, within(speech, start, end))
 
-    def sound_spectrogram(self, visit: Visit) -> bytes:
-        cached = self._spectra.get(visit.encounter_id)
+    def speech_spans(self, source: dict[str, Any]) -> list[tuple[float, float]] | None:
+        """Speech in the visit's sound window, in recording seconds (outgoing.py), found
+        once per window; None when nothing could check it."""
+        path, (w0, w1) = Path(source["path"]), source["window"]
+        try:
+            key = (str(path), path.stat().st_mtime_ns, w0, w1)
+        except OSError:
+            return None
+        if key not in self._speech:
+            spans = None
+            if detector_ready():
+                try:
+                    pcm = extract_wav(path, w0, w1, DETECT_RATE)
+                    with wave.open(io.BytesIO(pcm)) as reader:
+                        samples = np.frombuffer(reader.readframes(reader.getnframes()), "<i2")
+                    found = speech_in_samples(samples.astype(np.float32) / 32768, DETECT_RATE)
+                    spans = None if found is None else [(round(a + w0, 3), round(b + w0, 3)) for a, b in found]
+                except PostingError:
+                    spans = None
+            if len(self._speech) > 64:
+                self._speech.clear()
+            self._speech[key] = spans
+        return self._speech[key]
+
+    def sound_spectrogram(self, visit: Visit, improve: Improve | None = None) -> bytes:
+        """The sound picture of the whole window: the original, or improved with the owner's
+        sliders (the same function as the posted copy, at the picture's rate)."""
+        key = visit.encounter_id if improve is None else f"{visit.encounter_id}|{improve.clamped(16000)}"
+        cached = self._spectra.get(key)
         if cached:
             return cached
         source = self.sound_source(visit)
         if source is None:
             raise PostingError("This visit has no saved sound")
         w0, w1 = source["window"]
-        image = spectrogram_png(extract_wav(Path(source["path"]), w0, w1, 16000))
-        self._spectra[visit.encounter_id] = image
+        wav = extract_wav(Path(source["path"]), w0, w1, 16000)
+        if improve is not None:
+            wav = improved_wav(wav, improve)
+        image = spectrogram_png(wav)
+        self._spectra[key] = image
         while len(self._spectra) > 6:
             self._spectra.pop(next(iter(self._spectra)))
         return image
@@ -937,16 +1115,41 @@ class PostingService:
             weather.append("wet (rain or dew)" if env.surface_wet else "dry")
         seconds = max(1, round(visit.duration_ms / 1000))
         length = f"{seconds // 60} min {seconds % 60} s" if seconds >= 60 else f"{seconds} s"
-        lines = []
-        if weather:
-            lines.append("Weather at the visit: " + ", ".join(weather) + ".")
-        lines.append(f"{'Calling' if visit.calls else 'Visit'} length: {length}.")
-        lines.append("Fixed station at a garden water bowl."
-                     + (" Heard by the station's microphone; identified with BirdNET, confirmed by me."
-                        if visit.calls else ""))
-        return "\n".join(lines) + "\n\n" + note.strip()
+        # Four paragraphs (13 Dec 2026): what recorded it, how it was identified, the facts,
+        # the owner's note. On iNaturalist the community confirms; FALCON's review is the owner's check.
+        sound = bool(visit.calls)
+        what = (f"{'Recorded' if sound else 'Photographed'} by FALCON, an experimental open-source "
+                "wildlife station at a garden water bowl in my backyard.")
+        if visit.review_status == "corrected":  # the owner's species, not the model's suggestion
+            how = "Identification: by me in FALCON's review. Please confirm or correct it."
+        else:
+            how = ("Identification: suggested by "
+                   + ("BirdNET from the station's microphone" if sound else "FALCON's camera model")
+                   + " and checked by me in FALCON's review. Please confirm or correct it.")
+        facts = " · ".join([f"{'Calling for' if sound else 'Visit of'} {length}", *weather])
+        return "\n\n".join(part for part in (what, how, facts, note.strip()) if part)
 
-    def preview(self, encounter_id: str, events_store: Any, nodes: list[dict[str, str]]) -> dict[str, Any]:
+    def earlier_state(self, encounter_id: str) -> str | None:
+        """For a visit FALCON posted before: "there" (the owner's observation is still on
+        iNaturalist), "gone" (the owner deleted it) or "unknown" (that could not be told); None when
+        the visit was never posted. One read of iNaturalist, only when the page asks."""
+        earlier = self.posted().get(encounter_id)
+        if earlier is None:
+            return None
+        gone = self.client.observation_gone(int(earlier["observation_id"]))
+        if gone:
+            # Their index may not show a post made moments ago: "no result" then is not
+            # "deleted" (a duplicate otherwise). A post younger than 2 minutes is never gone.
+            try:
+                young = self.clock() - datetime.fromisoformat(earlier["posted_at"]) < YOUNG_POST
+            except (TypeError, ValueError):  # no time, an odd one, or one without a zone
+                return "unknown"
+            if young:
+                return "unknown"
+        return "gone" if gone else "unknown" if gone is None else "there"
+
+    def preview(self, encounter_id: str, events_store: Any, nodes: list[dict[str, str]],
+                repost: bool = False) -> dict[str, Any]:
         visit = self.visit(encounter_id, events_store)
         problems: list[str] = []
         warnings: list[str] = []
@@ -968,9 +1171,13 @@ class PostingService:
                 if taxon is None:
                     problems.append(f"iNaturalist has no species named {visit.scientific_name}. Nothing can be posted for it.")
         posted = self.posted()
-        if encounter_id in posted:
+        earlier = posted.get(encounter_id)
+        # Posted before: the page asks earlier_state() (one read of iNaturalist) and, once the owner
+        # has deleted that observation there, previews with repost=True.
+        if earlier is not None and not repost:
             problems.append("Already posted.")
-        today = self.posted_today()
+        # Posting again: the deleted earlier post makes way for the new one (cap and reminder).
+        today = [row for row in self.posted_today() if not (repost and row["encounter_id"] == encounter_id)]
         if len(today) >= DAILY_CAP:
             problems.append(f"Today's limit of {DAILY_CAP} posts is reached. Post more tomorrow.")
         if visit.scientific_name and any(
@@ -999,7 +1206,7 @@ class PostingService:
             "description": self.description(visit, note),
             "location": "obscured" if spot else None,
             "tags": TAGS,
-            "posted": posted.get(encounter_id),
+            "posted": earlier,
             "posted_today": len(today),
             "daily_cap": DAILY_CAP,
             "problems": problems,
@@ -1008,17 +1215,32 @@ class PostingService:
 
     def _public_sound(self, visit: Visit) -> dict[str, Any] | None:
         source = self.sound_source(visit)
-        return {key: value for key, value in source.items() if key not in ("path", "origin_ms")} if source else None
+        hidden = ("path", "origin_ms")
+        if source is None:
+            return None
+        # The page shows where speech is silenced and always asks the owner to listen (outgoing.py).
+        speech = self.speech_spans(source)
+        return {**{key: value for key, value in source.items() if key not in hidden},
+                "speech": [list(span) for span in speech] if speech is not None else None,
+                "note": POSTING_UNCHECKED_NOTE if speech is None else None}
 
     def post(
         self, encounter_id: str, events_store: Any, nodes: list[dict[str, str]],
         frame_ids: list[str], sound_trim: tuple[float, float] | None, description: str,
-        crops: dict[str, Any] | None = None,
+        crops: dict[str, Any] | None = None, sound_improve: Improve | None = None,
+        look: Look | None = None,
     ) -> dict[str, Any]:
         key = self.keys.get()
         if key is None:
             raise PostingError("Paste today's iNaturalist key first")
-        preview = self.preview(encounter_id, events_store, nodes)
+        # Posted before: again only when iNaturalist says, right now, that the owner deleted it. A
+        # stale page or a second tab can never make a duplicate.
+        state = self.earlier_state(encounter_id)
+        if state == "there":
+            raise PostingError("Already posted. To post it again, delete your observation on iNaturalist first.")
+        if state == "unknown":
+            raise PostingError("FALCON could not look at your earlier post on iNaturalist. Nothing was posted.")
+        preview = self.preview(encounter_id, events_store, nodes, repost=state == "gone")
         if preview["problems"]:
             raise PostingError(" ".join(preview["problems"]))
         visit = self.visit(encounter_id, events_store)
@@ -1030,11 +1252,12 @@ class PostingService:
             raise PostingError("Choose at least one photo or include the sound")
         description = description.strip()[:5000] or preview["description"]
         wanted = {event_id: parse_crop((crops or {}).get(event_id)) for event_id in chosen}
-        photos = [self.photo(visit, event_id, wanted[event_id]) for event_id in chosen]   # all built before anything is sent
+        # All built before anything is sent; the owner's picture sliders apply to every picture.
+        photos = [self.photo(visit, event_id, wanted[event_id], look) for event_id in chosen]
         sound = None
         if sound_trim is not None:
             start, end = sound_trim
-            sound = (self.sound_wav(visit, start, end), "falcon-sound.wav", "audio/wav")
+            sound = (self.sound_wav(visit, start, end, improve=sound_improve), "falcon-sound.wav", "audio/wav")
         node_id = next((n["node_id"] for n in nodes if visit.node in (n["node_id"], n["name"])), visit.node)
         spot = self.settings.spot(node_id)
         assert spot is not None and preview["taxon"] is not None
@@ -1075,6 +1298,11 @@ class PostingService:
         record = {"photos": len(photos) - sum("photo" in p for p in problems), "sound": bool(sound),
                   "problems": problems}
         with self.database.connection() as connection:
+            if state == "gone":
+                connection.execute(
+                    "INSERT INTO inat_posts_earlier SELECT *, ? FROM inat_posts WHERE encounter_id=?",
+                    (self.clock().isoformat(), encounter_id),
+                )
             connection.execute(
                 "INSERT OR REPLACE INTO inat_posts VALUES (?,?,?,?,?,?,?)",
                 (encounter_id, observation_id, url, preview["taxon"]["id"], visit.scientific_name,

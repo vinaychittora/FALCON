@@ -100,8 +100,8 @@ export function FriendsAccess() {
       </div>
       <small>
         Friends see the live picture once a second, recognised animals and their
-        video clips. No sound, no settings, nothing hidden or with a person. It is
-        not on the internet yet.
+        video clips, whose sound has detected speech silenced. No settings, nothing
+        hidden or with a person. It is not on the internet yet.
       </small>
       {active.length > 0 && (
         <ul className="friends-list">

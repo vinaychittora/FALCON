@@ -42,6 +42,8 @@ type Appliance = {
   message: string;
   source: string;
   source_name: string | null;
+  /** True when the source is the one that last started observing. */
+  last_used: boolean;
 };
 
 function useAction(onDone: () => void) {
@@ -97,6 +99,8 @@ function NodePanel({
   const status = node.status;
   const stream = streamState(node);
   const system = status?.system;
+  // Named in the camera row when this node's picture comes from the IP camera.
+  const ipProfile = usePoll(() => api<CameraProfile>("/live/profile"), 60000);
   const confirmThen = (
     message: string,
     label: string,
@@ -303,6 +307,22 @@ function NodePanel({
             {(Object.keys(COMPONENT_LABELS) as ComponentName[]).map(
               (component) => {
                 const item = status.components[component];
+                // The node's own camera is absent when its picture comes from the IP
+                // camera: say where the picture comes from instead of "Not detected".
+                if (component === "camera" && node.video_source === "ip")
+                  return (
+                    <div className="component-row tone-good" key={component}>
+                      <Icon name={COMPONENT_LABELS[component].icon} size={20} />
+                      <div>
+                        <strong>{COMPONENT_LABELS[component].label}</strong>
+                        <small>
+                          IP camera
+                          {ipProfile.data?.saved ? ` (${ipProfile.data.name})` : ""}
+                        </small>
+                      </div>
+                      <Pill tone={stream.tone}>{stream.label}</Pill>
+                    </div>
+                  );
                 const shown = componentState(item);
                 return (
                   <div
@@ -319,16 +339,15 @@ function NodePanel({
                       </small>
                     </div>
                     <Pill tone={shown.tone}>{shown.label}</Pill>
-                    <label
-                      className="switch-row"
-                      title={item.present ? "Switch on or off" : "Not detected"}
-                    >
+                    {/* A part that is not detected gets no switch (nothing to switch). */}
+                    {item.present && (
+                    <label className="switch-row" title="Switch on or off">
                       <input
                         type="checkbox"
                         role="switch"
                         aria-label={`${COMPONENT_LABELS[component].label} on`}
-                        checked={item.present && item.enabled}
-                        disabled={!item.present || !!busy || !node.online}
+                        checked={item.enabled}
+                        disabled={!!busy || !node.online}
                         onChange={(change) =>
                           void run(component, () =>
                             nodeComponent(
@@ -340,6 +359,7 @@ function NodePanel({
                         }
                       />
                     </label>
+                    )}
                   </div>
                 );
               },
@@ -688,7 +708,8 @@ function IpCameraCard() {
           name: form.name.trim() || "IP camera",
           url: form.url.trim(),
           username: form.username,
-          ...(reuse ? {} : { password: form.password }),
+          // An empty field never clears the saved password; "Forget camera" does.
+          ...(form.password ? { password: form.password } : {}),
           audio_enabled: form.audio,
         }),
       }),
@@ -698,7 +719,7 @@ function IpCameraCard() {
     setNotice("Camera saved. Choose it on the Live page to start observing.");
   }
   return (
-    <section className="card ip-camera" aria-label="IP camera">
+    <section className="card ip-camera" id="ip-camera" aria-label="IP camera">
       <div className="card-header">
         <div>
           <h2>
@@ -759,10 +780,20 @@ function IpCameraCard() {
             value={form.password}
             autoComplete="new-password"
             placeholder={reuse ? "Saved · leave blank to keep" : ""}
+            aria-describedby={saved?.has_password ? "cam-password-hint" : undefined}
             onChange={(event) =>
               setDraft({ ...form, password: event.target.value })
             }
           />
+          {saved?.has_password && (
+            <small className="muted" id="cam-password-hint">
+              {reuse
+                ? "Leave blank to keep the saved password, also when you change the path."
+                : form.password
+                  ? "Saving replaces the saved password."
+                  : "Another camera address or account: enter its password."}
+            </small>
+          )}
         </div>
         <label className="switch-row wide">
           <input
@@ -809,21 +840,26 @@ function IpCameraCard() {
   );
 }
 
-function AutoStartCard({ nodes }: { nodes: SensorNode[] }) {
+/** The line under the switch: which source the automatic start uses. */
+export function autoStartSource(value: Pick<Appliance, "last_used" | "source_name">): string {
+  if (value.last_used && value.source_name)
+    return `Source: the one used last (now: ${value.source_name})`;
+  return value.source_name
+    ? `Source: the one you start on Live (until then: ${value.source_name})`
+    : "Source: the one you start on Live";
+}
+
+function AutoStartCard() {
   const appliance = usePoll(() => api<Appliance>("/appliance"), 15000);
   const { busy, error, run } = useAction(() => appliance.refresh());
   const value = appliance.data;
   if (!value) return null;
-  const update = (
-    changes: Partial<Pick<Appliance, "auto_observe" | "source">>,
-  ) =>
+  // Only the switch is sent: the stored source stays as it is on FALCON.
+  const update = (auto_observe: boolean) =>
     void run("save", () =>
       api<Appliance>("/appliance", {
         method: "PUT",
-        body: JSON.stringify({
-          auto_observe: changes.auto_observe ?? value.auto_observe,
-          source: changes.source ?? value.source,
-        }),
+        body: JSON.stringify({ auto_observe }),
       }),
     );
   return (
@@ -849,28 +885,11 @@ function AutoStartCard({ nodes }: { nodes: SensorNode[] }) {
             role="switch"
             checked={value.auto_observe}
             disabled={!!busy}
-            onChange={(event) => update({ auto_observe: event.target.checked })}
+            onChange={(event) => update(event.target.checked)}
           />
           <span>Observe automatically when FALCON starts</span>
         </label>
-        <div className="form-field">
-          <label htmlFor="autostart-source">Source</label>
-          <select
-            id="autostart-source"
-            value={value.source}
-            disabled={!!busy}
-            onChange={(event) => update({ source: event.target.value })}
-          >
-            {nodes.map((node) => (
-              <option key={node.node_id} value={`node:${node.node_id}`}>
-                {node.name} (sensor node)
-              </option>
-            ))}
-            <option value="camera" disabled={!value.camera_saved}>
-              Saved IP camera{value.camera_saved ? "" : " (not saved)"}
-            </option>
-          </select>
-        </div>
+        <p className="autostart-source">{autoStartSource(value)}</p>
       </div>
       <p className="muted">{value.message}</p>
       {error && (
@@ -957,7 +976,7 @@ export default function SensorsPage({
       ))}
       <div className="sensors-lower">
         <IpCameraCard />
-        <AutoStartCard nodes={list} />
+        <AutoStartCard />
       </div>
       <SensorHistory />
       {pairing && (

@@ -1,9 +1,9 @@
 # Sensor node
 
-The sensor node is the part of FALCON that sits where the animals are. It is a
-Raspberry Pi with a camera, microphones and weather sensors. It streams video and
-sound to the FALCON inference computer and measures temperature, humidity, pressure
-and rain-plate wetness. FALCON controls it from the **Sensors** page.
+The sensor node is the part of FALCON that sits where the animals are. It is a Raspberry
+Pi with a camera (or an IP camera beside it), a microphone and weather sensors. It streams
+video and sound to the FALCON inference computer and measures temperature, humidity,
+pressure and rain-plate wetness. FALCON controls it from the **Sensors** page.
 
 ```
             where the animals are                       anywhere on the same network
@@ -26,8 +26,8 @@ Internet is needed once, to install. After that the node works without it.
 | Part | Notes |
 | --- | --- |
 | Raspberry Pi 4 (1 GB is enough) with a 16–32 GB microSD card | Raspberry Pi OS Lite (64-bit), Bookworm or newer |
-| A camera: a USB webcam, or Camera Module 3 on the CSI port | Build 1 uses a USB infrared webcam |
-| Waveshare DA7212 Audio HAT (B) | Onboard microphones; detected by itself as card `Zero` |
+| A camera: a USB webcam, Camera Module 3 on the CSI port, or an IP camera on the same network | Build 1 uses a USB infrared webcam; see *An IP camera as the node's picture* below |
+| Waveshare DA7212 Audio HAT (B), or a USB microphone | The HAT's onboard microphones are detected as card `Zero`; a USB microphone is used instead whenever one is plugged in |
 | BME280 breakout (3.3 V) | I²C: SDA pin 3, SCL pin 5, 3.3 V pin 1, GND pin 6 |
 | Rain plate with LM393 controller | DO to GPIO17 (pin 11), VCC to 3.3 V (pin 17), GND (pin 9) |
 | 5.1 V 3 A supply, or PoE injector + splitter | See the build handbook |
@@ -43,6 +43,29 @@ analyzed for bird calls), weather sensors only, or everything.
 
 The same software also runs on an ordinary Linux computer with a USB webcam or USB
 microphone, or as a relay for an existing IP camera, so you can try FALCON without a Pi.
+
+## An IP camera as the node's picture
+
+Since release 2.1 a node can take its picture from an IP camera while it gives the sound
+and the weather itself. This suits a weatherproof camera powered over its network cable
+(PoE), with the Pi kept under cover nearby.
+
+- The camera must send RTSP or RTSPS. H.264 and H.265 both work; a 4K picture wants a
+  graphics card on the inference computer. Keep the camera's encrypted stream (RTSPS) on
+  where it has one.
+- Save the camera under **Sensors** → *IP camera* (address and account; the password is
+  encrypted on the inference computer), then choose it on the node's **Camera** tab. The tab
+  links to the camera's own settings page; its picture settings stay in the camera's app.
+- The node's microphone gives the sound: plug a USB microphone into the Pi (with
+  `MICROPHONE=auto` it is found within seconds, and the HAT is used again when it is pulled
+  out), or keep the audio HAT.
+- FALCON reads the camera directly; the camera's picture is not relayed through the Pi.
+- On Live the picture opens on the detection area; see *Detection area* in the
+  [user guide](USER_GUIDE.md).
+
+Tested so far: a CP Plus 8-megapixel (4K) network camera powered over its network cable,
+sending H.265 over RTSPS, with a USB microphone on the Pi (FALCON 2.1, from 10 December
+2026).
 
 ## Install, option A: prepare the SD card (no keyboard or screen)
 
@@ -106,14 +129,14 @@ or read it in `/etc/falcon-node/node.conf`.
 | Start / Stop streaming | Starts or stops camera and sound capture; the choice survives reboots |
 | Camera, Microphone, Weather sensor, Rain plate switches | Turns each part on or off |
 | Camera picture settings | Focus (automatic or a fixed distance), brightness (EV), white balance, HDR, flip, resolution, frame rate, bitrate, exposure, shutter, gain, contrast, saturation, sharpness, noise reduction |
-| Microphone settings | Which HAT microphone to use; whether FALCON identifies bird calls |
+| Microphone settings | Which HAT microphone to use, the gain of the HAT and of a USB microphone (each kept); whether FALCON identifies bird calls |
 | Find attached hardware again | Re-detects sensors without a restart |
 | Restart / Shut down the node | Reboots or powers off the Pi |
 
 It also shows the node's health: processor temperature, power-supply warnings
 (under-voltage), memory, storage, Wi-Fi signal, uptime, whether the clock is right, and
-the stream's contents and restarts. An IP camera such as a Tapo is read as it is; its
-picture settings stay in the camera's own app.
+the stream's contents and restarts. Sensors shows no switch for a part the node does not
+have. An IP camera is read as it is; its picture settings stay in the camera's own app.
 
 Focus tip: a fixed scene is best with a **fixed focus distance**, so moving leaves do not
 make the camera hunt. Set Focus to "Fixed distance" and move the slider while watching
@@ -129,7 +152,7 @@ The node's settings are in `/etc/falcon-node/node.conf` (see
 | --- | --- |
 | `NODE_NAME`, `NODE_ID` | Name shown in FALCON; a short identifier (defaults to the host name) |
 | `CAMERA` | `auto`, `rpicam`, `v4l2:/dev/video0`, `off`, or an IP camera's RTSP address to relay |
-| `MICROPHONE` | `auto`, `alsa:plughw:CARD=Zero,DEV=0`, `off` |
+| `MICROPHONE` | `auto` (a USB microphone when one is plugged in, else the HAT), `alsa:plughw:CARD=Zero,DEV=0` (the HAT only), `off` |
 | `CLIMATE` | `auto`, `bme280`, `bme280:0x77`, `off` |
 | `RAIN` | `auto` (GPIO17 on a Pi), `gpio:17`, `off`; `RAIN_WET_WHEN_LOW=true` for most modules |
 | `READING_INTERVAL_SECONDS` | Weather reading interval, default 30 |
@@ -199,4 +222,5 @@ a relayed camera (stream, signed control, pairing, readings, clock correction, a
 reading the stream), the BME280 maths against Bosch's datasheet example, and the SD-card
 preparation for both Imager formats. Not confirmed on real hardware: the node with the
 Camera Module 3 (Build 1 runs with the USB webcam) and the first boot from a card made by
-`prepare_sdcard.py`.
+`prepare_sdcard.py`. Since 10 December 2026 the same node runs with an IP camera as its
+picture and a USB microphone (see above).

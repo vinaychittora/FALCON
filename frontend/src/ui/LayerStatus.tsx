@@ -5,7 +5,7 @@
 import type { ActivityState } from "../api/activity";
 import { useActivity } from "../hooks/useActivity";
 
-/** The connection states a full-screen layer shows in its own top bar (25 Nov, build 2b):
+/** The connection states a full-screen layer shows in its own top bar (25 Nov, release 2.0):
  * the layer covers the app bar and its status line. Save confirmations and the sound hint
  * stay out (the layer says itself what was decided); `extra` lets a layer add its own
  * confirmations ("Posted to iNaturalist" in the posting panel). Connected shows nothing. */

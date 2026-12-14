@@ -31,14 +31,6 @@ export const CARD_DECISIONS: { kind: DecisionKind; label: string; key: string }[
   { kind: "discard", label: "Discard", key: "D" },
 ];
 
-/** The button a stored status belongs to (old "not an animal" is Discard). */
-export function actionFor(status: string): ReviewStatus | null {
-  if (status === "false_positive") return "discarded";
-  return ["correct", "corrected", "unknown", "discarded"].includes(status)
-    ? (status as ReviewStatus)
-    : null;
-}
-
 export type DecisionHandler = (
   encounter: Encounter,
   status: ReviewStatus,
@@ -191,6 +183,7 @@ export default function EncounterCard({
       <button type="button" className="c-open" onClick={() => onOpen(encounter)}>
         {!imageFailed ? (
           <img
+            className={encounter.modality === "audio" ? "spec-gray" : undefined}
             src={thumbnailUrl(encounter.thumbnail_event_id)}
             alt=""
             loading="lazy"

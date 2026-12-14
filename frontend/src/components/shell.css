@@ -383,7 +383,8 @@
   overflow-y: auto;
   padding-block: 16px;
   display: grid;
-  gap: 16px;
+  /* 8 px as it has looked so far (a Live rule of the same name used to set it). */
+  gap: 8px;
   align-content: start;
 }
 .fs-kv {

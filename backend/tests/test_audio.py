@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.inference.birdnet import birdnet_week, human_segments, parse_results
+from app.inference.birdnet import birdnet_week, parse_results
 from app.schemas import AnalysisSettings, Video
 from app.taxonomy.inaturalist import TaxaCache, Taxon
 
@@ -43,8 +43,7 @@ def test_birdnet_offset_filter_and_week(tmp_path: Path) -> None:
     )
     events = parse_results(path, video, "job", taxa, AnalysisSettings())
     assert len(events) == 1 and events[0].start_ms == 2000 and events[0].end_ms == 5000
-    # Human voices are never observations, but their seconds are reported for muting.
-    assert human_segments(path, video, AnalysisSettings()) == [(2000, 5000)]
+    # A human label in BirdNET's output is never an observation.
     assert events[0].modality == "audio" and "bbox_norm" not in events[0].model_dump()
     assert birdnet_week(AnalysisSettings(recording_date=date(2026, 12, 31))) == 48
     assert birdnet_week(AnalysisSettings(recording_date=date(2026, 1, 1))) == 1
@@ -289,7 +288,7 @@ def test_live_windows_reuse_one_worker_and_fall_back_to_the_command(
         analyzer._stop_worker()
 
 
-def test_location_filter_uses_cached_species_list_and_requests_voice_labels(
+def test_location_filter_uses_cached_species_list_of_birds_only(
     tmp_path: Path, monkeypatch,
 ) -> None:
     import wave
@@ -342,18 +341,14 @@ def test_location_filter_uses_cached_species_list_and_requests_voice_labels(
                   fps=0, codec="pcm_s16le", audio=True, size_bytes=1)
     settings = AnalysisSettings(site_lat=26.9, site_lon=75.8, week=42, birdnet_confidence=0.5)
     for _ in range(2):
-        voices: list[tuple[int, int]] = []
-        events, _ = analyzer.analyze(window, video, "live", settings, taxa, Event(), lambda _: None, voice_segments=voices)
+        events, _ = analyzer.analyze(window, video, "live", settings, taxa, Event(), lambda _: None)
         assert [event.scientific_name for event in events] == ["Pycnonotus cafer"]
-        assert voices == [(0, 3000)]
     kinds = ["prepare" if "birdnet_prepare" in c[1] else "species" if c[1] == "-m" else "analyze" for c in commands]
     assert kinds == ["prepare", "species", "analyze", "analyze"]  # the location list is cached
     analyze = commands[-1]
     assert "--lat" not in analyze and "--slist" in analyze
     # Candidates down to 0.1 are read for diagnosis; observations keep their own bar.
     assert analyze[analyze.index("--min_conf") + 1] == "0.1"
-    # This place and week first, then the rest of North India (House Crow), then voices.
-    assert listed == [
-        "Pycnonotus cafer_Red-vented Bulbul", "Corvus splendens_House Crow",
-        "Human vocal_Human vocal", "Human whistle_Human whistle",
-    ]
+    # This place and week first, then the rest of North India (House Crow); no human
+    # classes (BirdNET's human labels missed clear speech, 11 Dec 2026).
+    assert listed == ["Pycnonotus cafer_Red-vented Bulbul", "Corvus splendens_House Crow"]

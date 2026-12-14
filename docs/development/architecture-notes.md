@@ -151,11 +151,12 @@ People are never observations. Person boxes leave the pipeline before classifica
 non-wildlife logging is on for a test), and the same boxes, padded, are gray-filled in the
 review thumbnail, in the preview JPEG until the next analyzed frame, and in every frame of a
 saved clip whose window they fall into (a plane fill on the yuv420p array, no colour
-conversion). BirdNET is asked for its human-voice classes at a low confidence alongside the
-local bird list; those seconds are zeroed in saved WAV evidence and the classes are never
-events. The location filter is applied through an explicit species list (built once per
-latitude, longitude and week with BirdNET's species tool) so the voice classes can be
-requested in that mode too.
+conversion). Recordings keep their complete sound. Since release 2.1, sound that leaves the
+computer (the friends' copy, the Camtrap DP export, an iNaturalist post with Original
+sound) goes through the Silero speech detector (`app/inference/speech.py`,
+`app/services/outgoing.py`), which silences detected speech; without the detector file
+nothing is claimed and shared copies carry no sound. BirdNET's human-voice classes, used
+for this before, missed clear speech in tests and are no longer used.
 
 ## Live camera flow
 

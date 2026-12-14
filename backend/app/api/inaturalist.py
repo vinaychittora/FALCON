@@ -10,6 +10,8 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.responses import Response
 
+from app.media.picture_improve import Look
+from app.media.sound_improve import Improve
 from app.services.configuration import load_analysis_settings
 from app.services.inaturalist import PostingError, PostingService, parse_coordinates, parse_crop
 
@@ -141,20 +143,50 @@ def visits(request: Request) -> dict[str, Any]:
 
 
 @router.get("/visits/{encounter_id}/preview")
-def preview(encounter_id: str, request: Request) -> dict[str, Any]:
+def preview(encounter_id: str, request: Request, repost: bool = False) -> dict[str, Any]:
+    """With repost=true a visit posted before previews as if it were not (the page asks only
+    after /earlier said "gone"); Post checks iNaturalist again itself before sending."""
     try:
-        return service(request).preview(encounter_id, request.app.state.events, node_list(request))
+        return service(request).preview(encounter_id, request.app.state.events, node_list(request),
+                                        repost=repost)
     except PostingError as exc:
         raise plain(exc) from None
 
 
+@router.get("/visits/{encounter_id}/earlier")
+def earlier(encounter_id: str, request: Request) -> dict[str, Any]:
+    """For a visit posted before: is the owner's observation still on iNaturalist? One read of
+    iNaturalist, asked only by the posting panel of that one visit."""
+    state = service(request).earlier_state(encounter_id)
+    if state is None:
+        raise HTTPException(status_code=404, detail="This visit was not posted")
+    return {"state": state}
+
+
+class PictureLook(BaseModel):
+    """The owner's picture sliders for Improved; any value is accepted and clamped on use."""
+
+    model_config = ConfigDict(extra="forbid")
+    brightness: float = 0.5
+    contrast: float = 0.5
+    highlights: float = 0.5
+    noise: float = 0.0
+
+    def look(self) -> Look:
+        return Look(self.brightness, self.contrast, self.highlights, self.noise).clamped()
+
+
 @router.get("/visits/{encounter_id}/photos/{event_id}.jpg")
-def photo(encounter_id: str, event_id: str, request: Request, crop: str | None = None) -> Response:
-    """The frame as it would be posted: whole, or cropped to ``crop=x1,y1,x2,y2``."""
+def photo(encounter_id: str, event_id: str, request: Request, crop: str | None = None, improved: bool = False,
+          brightness: float = 0.5, contrast: float = 0.5, highlights: float = 0.5, noise: float = 0.0) -> Response:
+    """The frame as it would be posted: whole, or cropped to ``crop=x1,y1,x2,y2``, and with
+    ``improved=true`` the owner's picture sliders, by the same function Post uses."""
     try:
         posting = service(request)
         wanted = parse_crop(crop.split(",")) if crop else None
-        data = posting.photo(posting.visit(encounter_id, request.app.state.events), event_id, wanted)
+        look = PictureLook(brightness=brightness, contrast=contrast, highlights=highlights,
+                           noise=noise).look() if improved else None
+        data = posting.photo(posting.visit(encounter_id, request.app.state.events), event_id, wanted, look)
     except PostingError as exc:
         raise HTTPException(404, str(exc)) from None
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
@@ -185,28 +217,60 @@ def filmstrip_image(encounter_id: str, request: Request) -> Response:
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=600"})
 
 
+class SoundImprove(BaseModel):
+    """The owner's sliders for the improved sound; any value is accepted and clamped on use."""
+
+    model_config = ConfigDict(extra="forbid")
+    loudness: float = 0.5
+    noise: float = 0.5
+    low_hz: float = 250.0
+    high_hz: float = 24000.0
+    voices: float = 0.5
+    voices_on: bool = True
+
+    def improve(self) -> Improve:
+        return Improve(self.loudness, self.noise, self.low_hz, self.high_hz, self.voices, self.voices_on)
+
+
 class SoundTrim(BaseModel):
     model_config = ConfigDict(extra="forbid")
     start: float = Field(ge=0)
     end: float = Field(gt=0)
+    # The improved sound with the owner's sliders; absent: the original (speech silenced).
+    improve: SoundImprove | None = None
+
+
+def improve_from_query(improved: bool, loudness: float, noise: float, low_hz: float, high_hz: float,
+                       voices: float, voices_on: bool = True) -> Improve | None:
+    return SoundImprove(loudness=loudness, noise=noise, low_hz=low_hz, high_hz=high_hz,
+                        voices=voices, voices_on=voices_on).improve() if improved else None
 
 
 @router.get("/visits/{encounter_id}/sound.wav")
-def sound_wav(encounter_id: str, request: Request, start: float, end: float) -> Response:
-    """The trimmed part of the visit's sound, to listen to before posting."""
+def sound_wav(encounter_id: str, request: Request, start: float, end: float, improved: bool = False,
+              loudness: float = 0.5, noise: float = 0.5, low_hz: float = 250.0, high_hz: float = 24000.0,
+              voices: float = 0.5, voices_on: bool = True) -> Response:
+    """The trimmed part of the visit's sound, to listen to before posting: the very copy
+    that Post sends with the same choice."""
     try:
         posting = service(request)
-        data = posting.sound_wav(posting.visit(encounter_id, request.app.state.events), start, end)
+        data = posting.sound_wav(posting.visit(encounter_id, request.app.state.events), start, end,
+                                 improve=improve_from_query(improved, loudness, noise, low_hz, high_hz, voices,
+                                                            voices_on))
     except PostingError as exc:
         raise HTTPException(422, str(exc)) from None
     return Response(data, media_type="audio/wav", headers={"Cache-Control": "private, max-age=600"})
 
 
 @router.get("/visits/{encounter_id}/sound.png")
-def sound_png(encounter_id: str, request: Request) -> Response:
+def sound_png(encounter_id: str, request: Request, improved: bool = False, loudness: float = 0.5,
+              noise: float = 0.5, low_hz: float = 250.0, high_hz: float = 24000.0, voices: float = 0.5,
+              voices_on: bool = True) -> Response:
     try:
         posting = service(request)
-        data = posting.sound_spectrogram(posting.visit(encounter_id, request.app.state.events))
+        data = posting.sound_spectrogram(posting.visit(encounter_id, request.app.state.events),
+                                         improve_from_query(improved, loudness, noise, low_hz, high_hz, voices,
+                                                            voices_on))
     except PostingError as exc:
         raise HTTPException(404, str(exc)) from None
     return Response(data, media_type="image/png", headers={"Cache-Control": "private, max-age=600"})
@@ -221,6 +285,8 @@ class PostBody(BaseModel):
     # The trimmed part of the visit's sound in seconds of its recording, or none.
     sound: SoundTrim | None = None
     description: str = Field(default="", max_length=5000)
+    # The owner's picture sliders for every chosen picture (Improved); absent: today's pictures.
+    look: PictureLook | None = None
 
 
 @router.post("/visits/{encounter_id}/post")
@@ -230,7 +296,8 @@ def post(encounter_id: str, body: PostBody, request: Request) -> dict[str, Any]:
         return service(request).post(
             encounter_id, request.app.state.events, node_list(request),
             body.frames, (body.sound.start, body.sound.end) if body.sound else None, body.description,
-            body.crops,
+            body.crops, body.sound.improve.improve() if body.sound and body.sound.improve else None,
+            body.look.look() if body.look else None,
         )
     except PostingError as exc:
         raise plain(exc) from None

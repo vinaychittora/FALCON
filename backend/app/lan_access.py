@@ -16,6 +16,7 @@ computer.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import html
@@ -33,7 +34,7 @@ from typing import Any
 from urllib.parse import parse_qs
 
 from starlette.datastructures import Headers
-from starlette.responses import HTMLResponse, RedirectResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.types import Receive, Scope, Send
 
 from app.taxonomy.cache import atomic_json
@@ -214,6 +215,28 @@ def signed_in(service: LanAccessService, headers: Headers) -> bool:
     return False
 
 
+# A device that is already signed in never stays on the form. The cookie is SameSite=Strict,
+# so a visit that starts from a link in another app or site arrives here without it; this
+# same-site request from the page itself carries it, and the page then goes on to where the
+# visit was headed (the part after # survives the redirect to this page).
+STATUS_PATH = LOGIN_PATH + "/status"
+# Forwards at most once in 10 s (a time stamp in sessionStorage), so no browser can ever loop
+# between this form and the page; where the stamp cannot be kept it does not forward at all.
+GO_ON_KEY = "falcon-lan-go-on"
+_GO_ON = (
+    "(function(){var k='" + GO_ON_KEY + "',n=Date.now(),t=0;"
+    "try{t=+sessionStorage.getItem(k)||0}catch(e){return}"
+    "if(n-t<10000)return;"
+    "fetch('" + STATUS_PATH + "',{credentials:'same-origin',cache:'no-store'})"
+    ".then(function(r){return r.ok?r.json():null})"
+    ".then(function(s){if(!s||!s.signed_in)return;"
+    "try{sessionStorage.setItem(k,String(n))}catch(e){return}"
+    "location.replace('/'+location.hash)})"
+    ".catch(function(){})})();"
+)
+_GO_ON_HASH = "sha256-" + base64.b64encode(hashlib.sha256(_GO_ON.encode()).digest()).decode()
+
+
 def _page(message: str = "", status: int = 200) -> HTMLResponse:
     note = f'<p class="note">{html.escape(message)}</p>' if message else ""
     body = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -226,19 +249,32 @@ input{{background:#0f1317;color:inherit;letter-spacing:.15em}}button{{background
 <form method="post" action="{LOGIN_PATH}"><h1>FALCON</h1>
 <p>Type the access code shown on the FALCON computer under System → Device access.</p>{note}
 <input name="code" inputmode="numeric" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="32" autofocus required
- aria-label="Access code" placeholder="Access code"><button>Open FALCON</button></form></body></html>"""
+ aria-label="Access code" placeholder="Access code"><button>Open FALCON</button></form>
+<script>{_GO_ON}</script></body></html>"""
     response = HTMLResponse(body, status_code=status)
     response.headers["Cache-Control"] = "no-store"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+        f"default-src 'none'; style-src 'unsafe-inline'; script-src '{_GO_ON_HASH}'; connect-src 'self'; "
+        "form-action 'self'; frame-ancestors 'none'"
     )
     return response
 
 
 async def login(service: LanAccessService, scope: Scope, receive: Receive, send: Send, authority: str) -> None:
     headers = Headers(scope=scope)
+    if scope.get("path") == STATUS_PATH:
+        # Says only whether this request carries a valid sign-in; never the code.
+        answer = JSONResponse({"signed_in": scope["method"] == "GET" and signed_in(service, headers)
+                               and same_site(headers, authority)})
+        answer.headers["Cache-Control"] = "no-store"
+        await answer(scope, receive, send)
+        return
     if scope["method"] == "GET":
+        if signed_in(service, headers) and same_site(headers, authority):
+            # Already signed in: on to the page (the browser keeps the part after #).
+            await RedirectResponse("/", status_code=303)(scope, receive, send)
+            return
         await _page()(scope, receive, send)
         return
     if scope["method"] != "POST" or not same_site(headers, authority):

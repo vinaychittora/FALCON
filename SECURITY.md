@@ -71,12 +71,17 @@ Hugging Face tokens, Hub update checks, and Ultralytics online probes/reporting 
 automatic package installation before those libraries are imported. These settings
 are process-local privacy controls, not a firewall or a promise of no network use.
 
-People in the camera's view are not observations: their boxes are masked in the live
-preview, review images and saved clips, and seconds with human voices are silenced in
-saved sound clips. This is a best-effort mask driven by the detector and BirdNET, not a
-guarantee that no person or voice is ever retained. The video mask is on by default and
-can be switched off in Settings ("Mask people in video"); people are then shown as filmed
-but are still never recorded as observations, and voices are still silenced.
+People in the camera's view are not observations. **Mask people** is on by default: their
+boxes are masked in the live preview, review images and saved recordings. It can be
+switched off in Settings ("Mask people in video"); people are then shown as filmed but are
+still never recorded as observations. Recordings stay complete on the owner's computer,
+voices included. The friends' copy and the Camtrap DP export have detected speech
+silenced. In an iNaturalist post, Original sound has detected speech silenced; Improved
+leaves the choice to the owner (the voice range turned down over the whole part, or left
+as recorded). The posting preview is exactly what is posted, and the owner is asked to
+listen first. With the speech detector missing or failed, shared copies and the export
+carry no sound and the posting page says the sound was not checked. These are best-effort
+masks driven by the detectors, not a guarantee that no person or voice is ever shared.
 Existing running processes need a restart to pick up changed startup policy.
 
 Expected outbound application traffic is limited to these functions:

@@ -45,6 +45,10 @@
   --media-overlay: #13241de6;
   --media-text: #f4faeb;
   --media-marker: #c3dc9e;
+  /* The live stream dot sits on the camera picture, which is not themed: fixed clear signals. */
+  --media-good: #22c55e;
+  --media-warn: #f5a30b;
+  --media-bad: #ef3b3b;
   --coverage: #9bd0b20d;
   --border: var(--line);
   --text: var(--ink);

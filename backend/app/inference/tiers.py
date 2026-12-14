@@ -30,6 +30,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from app.inference.area import area_share
+
 Top = list[tuple[int, str, str, float]]  # taxon_id, name, iconic group, similarity
 BBox = tuple[float, float, float, float]
 
@@ -80,6 +82,8 @@ class TierCounter:
     boxes: list[BBox] = field(default_factory=list)
     best: Grade | None = None
     path: list[tuple[float, str, str]] = field(default_factory=list)  # (t, tier, reasons)
+    # The SIZE hold is measured against this (see inference/area.py).
+    area: BBox = (0.0, 0.0, 1.0, 1.0)
 
     def add(self, t: float, box: BBox, top: Top | None) -> Grade:
         """One recorded frame (``top``: this crop's own scores when classified now).
@@ -156,7 +160,7 @@ class TierCounter:
         return outside is None or top[0][3] - outside >= 0.03
 
     def _size_hold(self) -> bool:
-        areas = sorted((b[2] - b[0]) * (b[3] - b[1]) for b in self.boxes)
+        areas = sorted(area_share(b, self.area) for b in self.boxes)
         return bool(areas) and (areas[len(areas) // 2] > SIZE_MEDIAN or areas[-1] > SIZE_LARGEST)
 
     @staticmethod

@@ -209,15 +209,16 @@ def test_scene_cut_and_live_track_evidence_expiry() -> None:
     proposals = [Proposal((0.1, 0.1, 0.9, 0.9), 0.9)]
     track = tracker.update(proposals, 0)[0]
     track.expire_evidence(0)
-    track.add_scores(np.array([0.9, 0.1], dtype=np.float32), 200, 0)
+    track.add_model_scores({"m": np.array([0.9, 0.1], dtype=np.float32)}, 200, 0)
+    track.add_model_scores({"m": np.array([0.7, 0.3], dtype=np.float32)}, 150, 100)
     track.expire_evidence(4999)
-    assert track.count == 1
+    assert track.count == 2
     track.expire_evidence(5000)
     # The crop budget restarts; the identity so far continues as one prior crop.
     assert track.count == 0 and track.best_quality == 0
-    assert track.score_sum is not None and track.score_sum[0] == pytest.approx(0.9)
-    track.add_scores(np.array([0.1, 0.9], dtype=np.float32), 100, 5000)
-    assert track.score_sum is not None and track.score_sum[1] == pytest.approx(1.0)
+    assert track.model_scores()["m"][0] == pytest.approx(0.8)
+    track.add_model_scores({"m": np.array([0.1, 0.9], dtype=np.float32)}, 100, 5000)
+    assert track.model_scores()["m"][1] == pytest.approx(0.55)  # (0.2 prior + 0.9 new) / 2
     tracker.reset()
     assert tracker.update(proposals, 5500)[0].track_id != track.track_id
 

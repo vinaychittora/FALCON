@@ -13,9 +13,12 @@ merged in on the same session clock.
 Sound: from 5 s before the first call until 15 s pass without a call, same parts.
 """
 
+import contextlib
 import hashlib
+import logging
 import os
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -25,6 +28,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.config import media_binary
+from app.services.outgoing import AAC, shared_copy
+
+log = logging.getLogger(__name__)
 
 PRE_MS = 5000
 POST_MS = 5000
@@ -59,7 +65,6 @@ class SoundRing:
         self.rate = 0
         self.start_ms = 0
         self.pcm = bytearray()
-        self.mute: list[tuple[int, int]] = []
         self.long_gaps = 0
         self._lock = threading.Lock()
 
@@ -71,10 +76,10 @@ class SoundRing:
     def _end(self) -> int:
         return self.start_ms + (len(self.pcm) // 2 * 1000 // self.rate if self.rate else 0)
 
-    def append(self, start_ms: int, pcm: bytes, rate: int, mute: list[tuple[int, int]] | None = None) -> None:
+    def append(self, start_ms: int, pcm: bytes, rate: int) -> None:
         with self._lock:
             if not self.rate or rate != self.rate or start_ms - self._end() > self.keep_ms:
-                self.rate, self.start_ms, self.pcm, self.mute = rate, start_ms, bytearray(), []
+                self.rate, self.start_ms, self.pcm = rate, start_ms, bytearray()
             gap = start_ms - self._end()
             if gap > 0:
                 if gap > SILENCE_FILL_MS:
@@ -83,17 +88,16 @@ class SoundRing:
             elif gap < 0:
                 pcm = pcm[min(len(pcm), round(-gap * rate / 1000) * 2):]
             self.pcm += pcm
-            self.mute += list(mute or [])
             excess = self._end() - self.start_ms - self.keep_ms
             if excess > 0:
                 cut = round(excess * rate / 1000) * 2
                 del self.pcm[:cut]
                 self.start_ms += cut // 2 * 1000 // rate
-                self.mute = [(a, b) for a, b in self.mute if b > self.start_ms]
 
-    def slice(self, start_ms: int, end_ms: int) -> tuple[bytes, int, bool]:
-        """16-bit PCM for [start, end): silence where nothing was received; voices
-        silenced. Returns (pcm, rate, any voice muted)."""
+    def slice(self, start_ms: int, end_ms: int) -> tuple[bytes, int]:
+        """16-bit PCM for [start, end): silence where nothing was received. The sound
+        itself is complete; speech is silenced only in copies that leave the PC
+        (outgoing.py)."""
         with self._lock:
             rate = self.rate or 48000
             samples = max(0, round((end_ms - start_ms) * rate / 1000))
@@ -103,14 +107,7 @@ class SoundRing:
                 lo, hi = max(0, first), min(len(self.pcm) // 2, first + samples)
                 if hi > lo:
                     out[(lo - first) * 2:(hi - first) * 2] = self.pcm[lo * 2:hi * 2]
-            muted = False
-            for a, b in self.mute:
-                a, b = max(a, start_ms), min(b, end_ms)
-                if b > a:
-                    muted = True
-                    i, j = round((a - start_ms) * rate / 1000) * 2, round((b - start_ms) * rate / 1000) * 2
-                    out[i:j] = bytes(j - i)
-            return bytes(out), rate, muted
+            return bytes(out), rate
 
 
 def write_wav(path: Path, pcm: bytes, rate: int) -> None:
@@ -132,6 +129,19 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def video_tag(video: Path) -> list[str]:
+    """H.265 stored from the camera gets the hvc1 sample entry: Safari and phones play
+    hvc1 but not hev1 (FFmpeg's default when copying). H.264 keeps its avc1."""
+    try:
+        import av
+
+        with av.open(str(video)) as container:
+            stream = container.streams.video[0]
+            return ["-tag:v", "hvc1"] if stream.codec_context.name == "hevc" else []
+    except Exception:  # noqa: BLE001 - no tag change when the file cannot be read
+        return []
+
+
 def mux_sound(video: Path, pcm: bytes, rate: int, offset_ms: int = AV_OFFSET_MS) -> bool:
     """Replace `video` (fragmented, video only) with a normal MP4 holding the video and
     the sound as AAC. False (video left as it is) when ffmpeg fails."""
@@ -145,8 +155,8 @@ def mux_sound(video: Path, pcm: bytes, rate: int, offset_ms: int = AV_OFFSET_MS)
         command = [media_binary("ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video)]
         if offset_ms:
             command += ["-itsoffset", f"{-offset_ms / 1000:.3f}"]
-        command += ["-i", str(sound), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
-                    "-b:a", "128k", "-movflags", "+faststart", "-shortest", str(joined)]
+        command += ["-i", str(sound), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", *video_tag(video),
+                    "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", "-shortest", str(joined)]
         done = subprocess.run(command, capture_output=True, timeout=600, check=False)
         if done.returncode != 0 or not joined.exists() or joined.stat().st_size == 0:
             return False
@@ -165,7 +175,7 @@ def faststart(video: Path) -> None:
     try:
         done = subprocess.run(
             [media_binary("ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(video),
-             "-c", "copy", "-movflags", "+faststart", str(joined)],
+             "-c", "copy", *video_tag(video), "-movflags", "+faststart", str(joined)],
             capture_output=True, timeout=600, check=False,
         )
         if done.returncode == 0 and joined.exists() and joined.stat().st_size:
@@ -180,31 +190,100 @@ def small_copy_path(video: Path) -> Path:
     return video.with_name(f"{video.stem}.small.mp4")
 
 
+def media_seconds(path: Path) -> float | None:
+    """A recording's length from its container, or None."""
+    try:
+        done = subprocess.run(
+            [media_binary("ffprobe"), "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True, timeout=20, check=False, stdin=subprocess.DEVNULL,
+        )
+        return float(done.stdout.strip())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def small_copy_limit(seconds: float | None) -> float:
+    """How long the 640 px copy may take: 60 s plus twice the recording's length (the
+    slowest seen on this PC, at nice 19 beside observation, was 0.4x the length), and
+    at most 25 minutes for a 10-minute part. Unknown length: 10 minutes."""
+    return 600.0 if seconds is None else min(60.0 + 2.0 * seconds, 1500.0)
+
+
+def shared_copy_path(video: Path) -> Path:
+    return video.with_name(f"{video.stem}.shared.mp4")
+
+
 def make_small_copy(video: Path) -> Path | None:
-    """A 640 px copy for the friends' page (~5 MB a minute), made at the lowest CPU
-    priority so observation is never starved. The full recording is untouched."""
+    """A 640 px copy (~5 MB a minute) with the complete sound: the owner's own player uses it
+    when a browser cannot play H.265, and the friends' copy is made from it. Made at
+    the lowest CPU priority so observation is never starved; the full recording is
+    untouched. A copy that runs past its limit is killed (SIGKILL, which FFmpeg cannot
+    ignore) with one warning."""
     target = small_copy_path(video)
     if target.exists():
         return target
     temporary = video.with_name(f".{video.stem}.small.part.mp4")
+    limit = small_copy_limit(media_seconds(video))
     try:
-        done = subprocess.run(
+        # Its own process group, so the kill reaches everything it started.
+        process = subprocess.Popen(
             [media_binary("ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-             "-threads", "2", "-i", str(video), "-vf", "scale=640:-2", "-c:v", "libx264",
-             "-preset", "veryfast", "-crf", "30", "-maxrate", "700k", "-bufsize", "1400k",
-             "-c:a", "aac", "-b:a", "64k", "-movflags", "+faststart", str(temporary)],
-            capture_output=True, timeout=1800, check=False, stdin=subprocess.DEVNULL,
+             "-threads", "2", "-i", str(video), "-vf", "scale=640:-2",
+             "-c:v", "libx264", "-preset", "veryfast", "-crf", "30", "-maxrate", "700k", "-bufsize", "1400k",
+             *AAC, "-b:a", "64k", "-movflags", "+faststart", str(temporary)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
             preexec_fn=lambda: os.nice(19),  # noqa: PLW1509 - POSIX only, no threads touched
         )
-        if done.returncode != 0 or not temporary.exists() or not temporary.stat().st_size:
+    except OSError:
+        return None
+    try:
+        code = process.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)  # cannot be ignored
+        process.wait()
+        temporary.unlink(missing_ok=True)
+        log.warning("No 640 px copy of %s: FFmpeg ran past its %.0f s limit and was stopped", video.name, limit)
+        return None
+    try:
+        if code != 0 or not temporary.exists() or not temporary.stat().st_size:
+            log.warning("No 640 px copy of %s (FFmpeg exit %s)", video.name, code)
             return None
         os.replace(temporary, target)
         target.chmod(0o600)
         return target
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return None
     finally:
         temporary.unlink(missing_ok=True)
+
+
+_shared_lock = threading.Lock()
+
+
+def make_shared_copy(video: Path) -> Path | None:
+    """The friends' copy: the 640 px copy with its picture copied as it is and the
+    speech the detector finds silenced in its sound, or no sound when nothing could
+    check it (outgoing.py). None until the 640 px copy exists."""
+    target = shared_copy_path(video)
+    small = small_copy_path(video)
+    with _shared_lock:
+        if target.exists():
+            return target
+        if not small.exists():
+            return None
+        temporary = video.with_name(f".{video.stem}.shared.part.mp4")
+        try:
+            shared_copy(small, temporary, timeout=small_copy_limit(media_seconds(small)))
+            os.replace(temporary, target)
+            target.chmod(0o600)
+            return target
+        except (OSError, ValueError):
+            log.warning("No friends' copy of %s", video.name)
+            return None
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def wait_for_sound(ring: SoundRing, end_ms: int, timeout: float = SOUND_WAIT_SECONDS) -> None:

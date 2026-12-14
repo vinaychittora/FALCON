@@ -173,7 +173,7 @@ def test_pipeline_reports_people_and_masks_them_out_of_thumbnails(mask_people: b
 
 
 def test_certainty_tiers_name_what_is_known() -> None:
-    from app.inference.labels import either_label, genus_of
+    from app.inference.labels import genus_of
 
     config = AnalysisSettings(species_threshold=0.33, ambiguity_margin=0.025, group_threshold=0.15)
     pittas = [
@@ -207,6 +207,3 @@ def test_certainty_tiers_name_what_is_known() -> None:
     blurred = classify_label(np.array([0.609, 0.571, 0.498, 0.45, 0.40], dtype=np.float32), pittas, config, "Too blurred")
     assert blurred.certainty == "unknown" and blurred.contenders == []
     assert genus_of("Pitta brachyura") == "Pitta" and genus_of(None) is None
-    assert either_label(["Indian Pitta", "Mangrove Pitta"]) == "Indian or Mangrove Pitta"
-    assert either_label(["Red-vented Bulbul", "Jungle Myna"]) == "Red-vented Bulbul or Jungle Myna"
-    assert either_label(["Only one"]) == "Only one" and either_label([]) == ""

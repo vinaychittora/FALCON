@@ -2,7 +2,7 @@
 // This program is free software: you can redistribute it and/or modify it under the terms of the
 // GNU Affero General Public License as published by the Free Software Foundation, version 3 of
 // the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
-import { useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   fetchSessions,
   fetchSummary,
@@ -13,6 +13,15 @@ import {
   type Summary,
 } from "../api/summary";
 import {
+  rangeParams,
+  readSummaryAddress,
+  SUMMARY_DEFAULTS,
+  summaryHash,
+  summaryLink,
+  type Period,
+  type SummaryAddress,
+} from "../api/address";
+import {
   formatDateTime,
   formatDuration,
   fromLocalInput,
@@ -22,7 +31,6 @@ import Icon from "../components/Icon";
 import { usePoll } from "../hooks/usePoll";
 import Pill from "../ui/Pill";
 
-type Period = "24h" | "7d" | "30d" | "all" | "custom";
 const PERIODS: [Period, string][] = [
   ["24h", "Last 24 hours"],
   ["7d", "Last 7 days"],
@@ -56,7 +64,7 @@ function Tile({
   detail,
 }: {
   label: string;
-  value: string | number;
+  value: ReactNode;
   detail?: string;
 }) {
   return (
@@ -65,6 +73,28 @@ function Tile({
       <strong>{value}</strong>
       {detail && <small>{detail}</small>}
     </div>
+  );
+}
+
+/**
+ * A number that opens the Review list behind it (12 Dec 2026): same time, Count and
+ * session, nothing hidden. Plain text when Review cannot list exactly these visits.
+ */
+export function CountLink({
+  value,
+  href,
+  label,
+}: {
+  value: number;
+  href: string | null;
+  label: string;
+}) {
+  const text = value.toLocaleString();
+  if (!href || value === 0) return <>{text}</>;
+  return (
+    <a className="count-link" href={href} aria-label={`${text} ${label}: open in Review`}>
+      {text}
+    </a>
   );
 }
 
@@ -83,12 +113,16 @@ export function SummaryView({
   summary,
   sessions,
   onNavigate,
+  address = SUMMARY_DEFAULTS,
 }: {
   summary: Summary | null;
   sessions: SessionRow[] | null;
   onNavigate: (page: string) => void;
+  /** The Summary's own filters, carried by each number's link to Review. */
+  address?: SummaryAddress;
 }) {
   const totals = summary?.totals;
+  const link = (extra: Parameters<typeof summaryLink>[1]) => summaryLink(address, extra);
   return (
     <>
       {summary && totals ? (
@@ -96,7 +130,7 @@ export function SummaryView({
           <section className="summary-tiles" aria-label="Totals">
             <Tile
               label="Animal visits"
-              value={totals.visits.toLocaleString()}
+              value={<CountLink value={totals.visits} href={link({})} label="animal visits" />}
               detail={`${totals.records.toLocaleString()} analyzed frames and sound windows`}
             />
             <Tile
@@ -106,7 +140,13 @@ export function SummaryView({
             />
             <Tile
               label="Video / sound"
-              value={`${totals.visual.toLocaleString()} / ${totals.audio.toLocaleString()}`}
+              value={
+                <>
+                  <CountLink value={totals.visual} href={link({ modality: "visual" })} label="video visits" />
+                  {" / "}
+                  <CountLink value={totals.audio} href={link({ modality: "audio" })} label="sound visits" />
+                </>
+              }
               detail="visits seen by the camera / heard by the microphone"
             />
             <Tile
@@ -156,7 +196,13 @@ export function SummaryView({
                           </strong>
                           {item.common_name && <em>{item.scientific_name}</em>}
                         </td>
-                        <td className="num">{item.visits.toLocaleString()}</td>
+                        <td className="num">
+                          <CountLink
+                            value={item.visits}
+                            href={link({ species: item.scientific_name })}
+                            label={`visits of ${item.common_name ?? item.scientific_name}`}
+                          />
+                        </td>
                         <td className="num">
                           {item.reviewed.toLocaleString()}
                           {item.machine ? (
@@ -166,8 +212,20 @@ export function SummaryView({
                             </small>
                           ) : null}
                         </td>
-                        <td className="num">{item.visual.toLocaleString()}</td>
-                        <td className="num">{item.audio.toLocaleString()}</td>
+                        <td className="num">
+                          <CountLink
+                            value={item.visual}
+                            href={link({ species: item.scientific_name, modality: "visual" })}
+                            label={`video visits of ${item.common_name ?? item.scientific_name}`}
+                          />
+                        </td>
+                        <td className="num">
+                          <CountLink
+                            value={item.audio}
+                            href={link({ species: item.scientific_name, modality: "audio" })}
+                            label={`sound visits of ${item.common_name ?? item.scientific_name}`}
+                          />
+                        </td>
                         <td>{formatDateTime(item.first_seen, false)}</td>
                         <td>{formatDateTime(item.last_seen, false)}</td>
                       </tr>
@@ -199,7 +257,7 @@ export function SummaryView({
             className="button"
             href="/api/evidence/export?scope=live"
             download
-            title="Every field record with its review history, for backup"
+            title="Every field record with its review history, for backup. Its sound is complete, voices included: for your own keeping, not for sharing."
           >
             <Icon name="download" size={15} /> Complete archive
           </a>
@@ -321,20 +379,52 @@ export default function SummaryPage({
 }: {
   onNavigate: (page: string) => void;
 }) {
-  const [period, setPeriod] = useState<Period>("7d");
-  const [from, setFrom] = useState(() =>
-    toLocalInput(new Date(Date.now() - 7 * 86400_000)),
+  // Time, Count and Session live in the address too (12 Dec 2026), so Back from a Review
+  // list opened here returns to the same counts.
+  const [initial] = useState(() =>
+    readSummaryAddress(typeof window === "undefined" ? "" : window.location.hash),
   );
-  const [to, setTo] = useState(() => toLocalInput(new Date()));
-  const [review, setReview] = useState<ReviewPolicy>("candidates");
-  const [source, setSource] = useState("");
+  const [period, setPeriod] = useState<Period>(initial.period);
+  const [from, setFrom] = useState(
+    () => initial.from || toLocalInput(new Date(Date.now() - 7 * 86400_000)),
+  );
+  const [to, setTo] = useState(() => initial.to || toLocalInput(new Date()));
+  const [review, setReview] = useState<ReviewPolicy>(initial.review);
+  const [source, setSource] = useState(initial.source);
+  const address: SummaryAddress = { period, from, to, review, source };
+  const hash = summaryHash(address);
+  const hashNow = useRef(hash);
+  const typing = useRef(false);
+  useEffect(() => {
+    hashNow.current = hash;
+    if (typeof window === "undefined" || !/^#\/?summary(\?|$)/.test(window.location.hash)) return;
+    if (window.location.hash === hash) return;
+    if (typing.current) window.history.replaceState(null, "", hash);
+    else window.location.hash = hash;
+    typing.current = false;
+  }, [hash]);
+  useEffect(() => {
+    const onHash = () => {
+      const now = window.location.hash;
+      if (!/^#\/?summary(\?|$)/.test(now) || now === hashNow.current) return;
+      const next = readSummaryAddress(now);
+      setPeriod(next.period);
+      if (next.from) setFrom(next.from);
+      if (next.to) setTo(next.to);
+      setReview(next.review);
+      setSource(next.source);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   // The key holds the choices only. The bounds are worked out at each request, so a
   // rolling period still moves with the clock, but a re-render never starts a new request.
   const key = JSON.stringify({ period, from, to, review, source });
   const summary = usePoll(
     () =>
       fetchSummary({
-        ...periodBounds(period, from, to),
+        // A rolling period goes by name: Review lists opened from here share its count.
+        ...rangeParams(period, periodBounds(period, from, to)),
         review,
         source_id: source || undefined,
       }),
@@ -388,7 +478,10 @@ export default function SummaryPage({
                 id="summary-from"
                 type="datetime-local"
                 value={from}
-                onChange={(change) => setFrom(change.target.value)}
+                onChange={(change) => {
+                  typing.current = true;
+                  setFrom(change.target.value);
+                }}
               />
             </div>
             <div className="filter">
@@ -397,7 +490,10 @@ export default function SummaryPage({
                 id="summary-to"
                 type="datetime-local"
                 value={to}
-                onChange={(change) => setTo(change.target.value)}
+                onChange={(change) => {
+                  typing.current = true;
+                  setTo(change.target.value);
+                }}
               />
             </div>
           </>
@@ -457,6 +553,7 @@ export default function SummaryPage({
         summary={summary.data}
         sessions={rows}
         onNavigate={onNavigate}
+        address={address}
       />
     </div>
   );

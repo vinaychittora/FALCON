@@ -7,6 +7,9 @@ Waveshare DA7212 Audio HAT (B), BME280 and a rain plate, in a 3D-printed enclosu
 FALCON runs in a plastic junction box, with a USB infrared webcam in place of the Camera
 Module 3.
 
+For an IP camera as the node's picture and a USB microphone on the Pi, see
+[the sensor node guide](../docs/SENSOR_NODE.md#an-ip-camera-as-the-nodes-picture).
+
 | Path | Contents |
 | --- | --- |
 | [PARTS.md](PARTS.md) | Parts list and what each part is for |

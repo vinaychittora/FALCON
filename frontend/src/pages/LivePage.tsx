@@ -2,7 +2,16 @@
 // This program is free software: you can redistribute it and/or modify it under the terms of the
 // GNU Affero General Public License as published by the Free Software Foundation, version 3 of
 // the License, with the additional terms in ADDITIONAL-TERMS.md that section 7 of the License permits.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  liveDot,
+  nodeIssue,
+  noteChecks,
+  pictureLimit,
+  restartChecks,
+  type LiveDot,
+} from "../api/liveDot";
+import { useActivity } from "../hooks/useActivity";
 import { useFullscreen } from "../components/fullscreen";
 import DetectionBell from "../ui/DetectionBell";
 import { HoverTip } from "../ui/Floating";
@@ -32,9 +41,10 @@ import {
   type ComponentName,
   type SensorNode,
 } from "../api/nodes";
-import Icon from "../components/Icon";
+import Icon, { type IconName } from "../components/Icon";
 import {
   evidenceRecordingIssue,
+  liveCropArea,
   LivePreview,
   type CameraProfile,
 } from "../components/LiveCamera";
@@ -92,17 +102,28 @@ export function liveSources(
             node.status?.components[name].enabled,
         )
       : [];
+    // A node whose picture is the saved IP camera: picture from the camera, sound
+    // from the node's microphone (nodes/service.py live_request).
+    const ipPicture = node.video_source === "ip" && !!profile?.saved;
     return {
       key: `node:${node.node_id}`,
-      label: node.name,
+      label: ipPicture ? `${node.name} · ${profile.name} + node sound` : node.name,
       detail: node.online
-        ? `FALCON sensor node · ${parts.length ? parts.map((part) => COMPONENT_LABELS[part].label.toLowerCase()).join(" + ") : "no camera or microphone on"} · ${stream.label.toLowerCase()}`
+        ? ipPicture
+          ? `Picture: ${profile.name} (IP camera) · sound: node microphone · ${stream.label.toLowerCase()}`
+          : `FALCON sensor node · ${parts.length ? parts.map((part) => COMPONENT_LABELS[part].label.toLowerCase()).join(" + ") : "no camera or microphone on"} · ${stream.label.toLowerCase()}`
         : "FALCON sensor node · offline",
-      available: node.online && parts.length > 0,
+      available: node.online && (parts.length > 0 || ipPicture),
       node,
     };
   });
-  if (profile?.saved)
+  // The camera on its own (its own sound) is not offered while an online node uses it
+  // as its picture: choosing it by mistake left the node's microphone unheard (10 Dec
+  // 2026). With that node offline it stays offered: the only picture while the Pi is down.
+  if (
+    profile?.saved &&
+    !nodes.some((node) => node.video_source === "ip" && node.online)
+  )
     sources.push({
       key: "camera",
       label: profile.name,
@@ -117,6 +138,62 @@ function Fact({ label, value }: { label: string; value: string }) {
     <div className="fact">
       <span>{label}</span>
       <strong>{value}</strong>
+    </div>
+  );
+}
+
+const STATION_ICONS: Record<string, IconName> = {
+  "Air temperature": "thermometer",
+  Humidity: "drop",
+  Pressure: "gauge",
+  "Rain plate": "rain",
+  "Node CPU": "chip",
+};
+
+/** Station now: one row of readings, each an icon and its value. Heat protection
+ *  shows only when it is not Normal. A missing reading keeps its place as "—". */
+export function StationBar({
+  facts,
+  heat,
+}: {
+  facts: { label: string; value: string; compact?: string }[];
+  heat: string;
+}) {
+  return (
+    <div className="lv-station" role="group" aria-label="Station now">
+      {facts
+        .filter((fact) => STATION_ICONS[fact.label])
+        .map((fact) => (
+          <span
+            key={fact.label}
+            className={`lv-sn lv-sn-${STATION_ICONS[fact.label]}`}
+            title={fact.label}
+          >
+            <Icon name={STATION_ICONS[fact.label]} size={16} />
+            <span className="sr-only">
+              {fact.label} {fact.value === "—" ? "no reading" : fact.value}
+            </span>
+            {fact.compact ? (
+              <>
+                <b className="lv-sn-wide" aria-hidden="true">
+                  {fact.value}
+                </b>
+                <b className="lv-sn-narrow" aria-hidden="true">
+                  {fact.compact}
+                </b>
+              </>
+            ) : (
+              <b aria-hidden="true">{fact.value}</b>
+            )}
+          </span>
+        ))}
+      {heat && (
+        <span className="lv-sn lv-sn-heat" title="Heat protection">
+          <Icon name="sun" size={16} />
+          <span className="sr-only">Heat protection {heat}</span>
+          <b aria-hidden="true">{heat}</b>
+        </span>
+      )}
     </div>
   );
 }
@@ -209,23 +286,62 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
-/** Time and frame rate on two short lines for the side column (no picture size). */
-function SideInfo({ metrics }: { metrics: Record<string, unknown> }) {
-  const [now, setNow] = useState(() => new Date());
+/** The corner overlay on the Live picture; ticks every second, never changes width. */
+const stamp = () => Date.now();
+
+/** When `on` last became true (null while false); a change of `restart` starts it anew. */
+function useSince(on: boolean, restart: number): number | null {
+  const [mark, setMark] = useState<{ on: boolean; restart: number; at: number | null }>({
+    on: false,
+    restart,
+    at: null,
+  });
+  if (mark.on !== on || (on && mark.restart !== restart))
+    setMark({ on, restart, at: on ? stamp() : null });
+  return on ? mark.at : null;
+}
+
+/** Counts the times the page came back into view; the node's 30 s also start anew then. */
+function useVisibleCount(): number {
+  const [count, setCount] = useState(0);
   useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
+    const onChange = () => {
+      if (document.visibilityState !== "visible") return;
+      restartChecks();
+      setCount((value) => value + 1);
+    };
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
   }, []);
-  const [time, fps] = stageInfo(now, metrics).split(" · ");
+  return count;
+}
+
+/** The time now, renewed every second while `on` (the stream dot turns red after 5 s). */
+function useTick(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!on) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [on]);
+  return now;
+}
+
+/** The stream dot, top left on the live picture; words beside it only in full screen. */
+export function StreamDot({ dot, words }: { dot: LiveDot; words: boolean }) {
+  const name = `Stream: ${dot.reason}`;
   return (
-    <span className="fs-info" aria-hidden="true">
-      <span>{time}</span>
-      <span>{fps}</span>
+    <span className={`lv-sig tone-${dot.tone}`} role="img" aria-label={name} title={name}>
+      <i className="lv-sig-dot" aria-hidden="true" />
+      {words && dot.tone !== "good" && (
+        <span className="lv-sig-text" aria-hidden="true">
+          {dot.reason}
+        </span>
+      )}
     </span>
   );
 }
 
-/** The corner overlay on the Live picture; ticks every second, never changes width. */
 function StageInfo({ metrics }: { metrics: Record<string, unknown> }) {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
@@ -271,7 +387,14 @@ export default function LivePage({
   onCounts?: () => void;
 }) {
   const live = usePoll(() => api<LiveState>("/live/state"), 1000);
-  const nodes = usePoll(listNodes, 5000);
+  const nodes = usePoll(
+    () =>
+      listNodes().then((data) => {
+        noteChecks(data.nodes);
+        return data;
+      }),
+    5000,
+  );
   const profile = usePoll(() => api<CameraProfile>("/live/profile"), 20000);
   const environment = usePoll(
     () => api<EnvironmentReading>("/sensors/current"),
@@ -284,6 +407,12 @@ export default function LivePage({
     "live.boxes",
     true,
   );
+  // Live opens on the detection area (an IP camera's bowl area); this shows the whole
+  // picture instead. Kept in this browser only.
+  const [wholePicture, setWholePicture] = usePersistentState<boolean>(
+    "live.whole",
+    false,
+  );
   // Stream stats (time, frame rate, picture size) on the video: off at every page load,
   // like "stats for nerds"; never remembered, and an old stored Overlay value is ignored.
   const [infoOverlay, setInfoOverlay] = useState(false);
@@ -291,6 +420,47 @@ export default function LivePage({
   const fullscreen = useFullscreen(stage);
   const phoneLandscape = useMediaQuery(PHONE_LANDSCAPE);
   const sideLayout = fullscreen.active && phoneLandscape;
+  // The controls panel of that layout: closes on its close button, a tap outside,
+  // Escape or the back key; focus moves into it and back to the menu icon.
+  const [panelOpen, setPanelOpen] = useState(false);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const panelClose = useRef<HTMLButtonElement>(null);
+  if (panelOpen && !sideLayout) setPanelOpen(false);
+  useEffect(() => {
+    if (!panelOpen) return;
+    panelClose.current?.focus();
+    window.history.pushState({ falconPanel: true }, "");
+    let popped = false;
+    const close = () => {
+      setPanelOpen(false);
+      menuButton.current?.focus();
+    };
+    const onPop = () => {
+      popped = true;
+      close();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      close();
+    };
+    const onDown = (event: PointerEvent) => {
+      const target = event.target as Element;
+      if (panel.current?.contains(target) || menuButton.current?.contains(target)) return;
+      if (target.closest?.(".bar-popover")) return;  // Ring's or Listen's options menu
+      close();
+    };
+    window.addEventListener("popstate", onPop);
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onDown);
+      if (!popped && window.history.state?.falconPanel) window.history.back();
+    };
+  }, [panelOpen]);
   // Live shows what FALCON recognised; unresolved pictures wait on the Review page.
   const showUnresolved = false;
   const [savedFilter, setFeedFilter] = usePersistentState<string>(
@@ -350,6 +520,25 @@ export default function LivePage({
   );
   const slowed = !heat && slowedByHeat(nodeStatus?.system.power);
   const clockFault = pcClockFault(nodeStatus?.falcon_clock);
+  // The stream dot: since when a source with a camera has had no fresh picture (the player
+  // waits, or FALCON has none yet), ticking while it lasts. The clock starts anew when the
+  // page comes back into view and stops when the stream does.
+  const activity = useActivity();
+  const [playerWaiting, setPlayerWaiting] = useState(false);
+  const onWaiting = useCallback((waiting: boolean) => setPlayerWaiting(waiting), []);
+  const showsPicture =
+    active && !!state && state.preview_timestamp_ms !== null && !audioOnly;
+  const pictureGone =
+    !audioOnly &&
+    (state?.status === "live" || state?.status === "reconnecting") &&
+    (!showsPicture || playerWaiting);
+  const missingSince = useSince(pictureGone, useVisibleCount());
+  const now = useTick(missingSince !== null);
+  const pictureMissingMs =
+    missingSince !== null ? Math.max(1, now - missingSince) : 0;
+  // No picture yet in this start: the first one may take longer than a stall.
+  const firstPicture = state?.preview_timestamp_ms === null;
+  const nodeProblem = active ? nodeIssue(observing) : "";
 
   async function start() {
     if (!selected) return;
@@ -438,6 +627,18 @@ export default function LivePage({
       <span>{fullscreen.active && !sideLayout ? "Detection boxes" : "Boxes"}</span>
     </label>
   );
+  // Only offered when there is an area to open on (not for the webcam's 3 % edges).
+  const wholeSwitch = state && liveCropArea(state.metrics?.detection_area) ? (
+    <label className="switch-row" title="Show the whole picture instead of the detection area">
+      <input
+        type="checkbox"
+        role="switch"
+        checked={wholePicture}
+        onChange={(change) => setWholePicture(change.target.checked)}
+      />
+      <span>Whole picture</span>
+    </label>
+  ) : null;
   const overlaySwitch = (
     <label
       className="switch-row"
@@ -505,7 +706,10 @@ export default function LivePage({
           : "Full screen (F). Esc leaves full screen."
       }
     >
-      <Icon name={fullscreen.active ? "close" : "focus"} size={16} />
+      <Icon
+        name={fullscreen.active ? (sideLayout ? "focusExit" : "close") : "focus"}
+        size={sideLayout ? 20 : 16}
+      />
     </button>
   );
   const facts = [
@@ -523,6 +727,8 @@ export default function LivePage({
       label: "Pressure",
       short: "Pressure",
       value: reading(environment.data?.pressure_hpa, 1, " hPa"),
+      // Whole hectopascals fit the two-column list of the full-screen panel.
+      compact: reading(environment.data?.pressure_hpa, 0, " hPa"),
     },
     {
       label: "Rain plate",
@@ -547,13 +753,13 @@ export default function LivePage({
     },
   ];
   const shownHere = keepDecided(shown, kept);
-  const stationSummary = facts
-    .filter((fact) => fact.value !== "—")
-    .map((fact) => `${fact.short} ${fact.value}`)
-    .join(" · ");
   const cameraState = audioOnly
     ? { tone: "off", text: "none on this source" }
-    : cameraDamage(metrics.camera_damaged_since)
+    : pictureMissingMs >= pictureLimit(firstPicture)
+      ? { tone: "bad", text: "picture stopped arriving" }
+      : pictureMissingMs > 0
+        ? { tone: "warn", text: "waiting for the picture" }
+        : cameraDamage(metrics.camera_damaged_since)
       ? { tone: "warn", text: cameraDamage(metrics.camera_damaged_since) }
       : { tone: "good", text: "picture arriving whole" };
   const microphoneState = {
@@ -565,6 +771,18 @@ export default function LivePage({
       String(state?.audio_status ?? "waiting").replaceAll("_", " "),
   };
   const warnings = controlNode ? nodeWarnings(controlNode.status) : [];
+  const dot = liveDot({
+    status: state?.status,
+    falconDown: activity.down,
+    audioOnly,
+    pictureMissingMs,
+    firstPicture,
+    pictureDamaged: cameraState.tone === "warn" && pictureMissingMs === 0,
+    microphone:
+      microphoneState.tone === "bad" ? microphoneState.text.split(": ")[0] : "",
+    node: nodeProblem,
+    heat: heat ? "Paused (too hot)" : slowed ? "Slowed by heat" : "",
+  });
   return (
     <div className="page live-page lv">
       {(error || state?.error) && (
@@ -612,33 +830,76 @@ export default function LivePage({
           aria-label="Live view"
           ref={stage}
         >
+          {/* Phone held sideways in full screen: the picture alone, a menu icon top left and
+              leave-full-screen bottom right; the controls open in a panel (11 Dec). */}
           {sideLayout && (
-            <aside className="fs-side fs-status" aria-label="Status">
-              <span className="live-indicator fs-live">
-                <i />
-                {String(state?.status ?? "off").toUpperCase()}
-              </span>
-              {soundDot}
-              {cameraDot}
-              {infoOverlay && state && <SideInfo metrics={state.metrics} />}
-              <div className="fs-facts">
-                {facts.map((fact) => (
-                  <Fact key={fact.short} label={fact.short} value={fact.value} />
-                ))}
-              </div>
-            </aside>
+            <button
+              type="button"
+              className="lv-menu"
+              ref={menuButton}
+              aria-expanded={panelOpen}
+              aria-controls="lv-panel"
+              aria-label="Live controls"
+              title="Live controls"
+              onClick={() => setPanelOpen((open) => !open)}
+            >
+              <Icon name="menu" size={20} />
+            </button>
           )}
-          <div className={fullscreen.active ? "lv-frame-fs" : "lv-frame"}>
-            {active &&
-            state &&
-            state.preview_timestamp_ms !== null &&
-            !audioOnly ? (
+          {sideLayout && panelOpen && (
+            <div
+              id="lv-panel"
+              className="lv-panel"
+              role="dialog"
+              aria-label="Live controls"
+              ref={panel}
+            >
+              <button
+                type="button"
+                className="lv-panel-close"
+                ref={panelClose}
+                aria-label="Close controls"
+                title="Close controls"
+                onClick={() => {
+                  setPanelOpen(false);
+                  menuButton.current?.focus();
+                }}
+              >
+                <Icon name="close" size={18} />
+              </button>
+              <div className="lv-panel-switches">
+                {boxesSwitch}
+                {wholeSwitch}
+                {overlaySwitch}
+                {listen}
+                {bell}
+              </div>
+              <div className="lv-panel-status">
+                {soundDot}
+                {cameraDot}
+              </div>
+              <dl className="lv-readings">
+                {facts.map((fact) => (
+                  <div key={fact.label} title={fact.label}>
+                    <dt>{fact.short}</dt>
+                    <dd>{fact.compact ?? fact.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
+          <div
+            className={`${fullscreen.active ? "lv-frame-fs" : "lv-frame"}${dot ? " has-sig" : ""}`}
+          >
+            {showsPicture && state ? (
               <LivePreview
                 state={state}
                 show={overlays}
                 showUnresolved={showUnresolved}
+                whole={wholePicture}
+                onWaiting={onWaiting}
               >
-                {infoOverlay && !sideLayout && <StageInfo metrics={state.metrics} />}
+                {infoOverlay && <StageInfo metrics={state.metrics} />}
               </LivePreview>
             ) : (
               <div className="stage-placeholder">
@@ -669,20 +930,16 @@ export default function LivePage({
                 </p>
               </div>
             )}
-            {!fullscreen.active && <span className="lv-full">{fullscreenButton}</span>}
+            {dot && <StreamDot dot={dot} words={fullscreen.active} />}
+            {(!fullscreen.active || sideLayout) && (
+              <span className="lv-full">{fullscreenButton}</span>
+            )}
           </div>
-          {sideLayout ? (
-            <aside className="fs-side fs-actions" aria-label="Actions">
-              {fullscreenButton}
-              {boxesSwitch}
-              {overlaySwitch}
-              {listen}
-              {bell}
-            </aside>
-          ) : fullscreen.active ? (
+          {sideLayout ? null : fullscreen.active ? (
             <>
               <div className="stage-bar">
                 {boxesSwitch}
+                {wholeSwitch}
                 {overlaySwitch}
                 {soundDot}
                 {cameraDot}
@@ -703,6 +960,7 @@ export default function LivePage({
               aria-label="Live picture and alert options"
             >
               {boxesSwitch}
+              {wholeSwitch}
               {overlaySwitch}
             </div>
           )}
@@ -728,10 +986,20 @@ export default function LivePage({
                   Camera {cameraState.text}
                 </span>{" "}
                 ·{" "}
-                <span className="lv-part">
+                <span className="lv-part" title={`Microphone ${microphoneState.text}`}>
                   <i className={`lv-dot tone-${microphoneState.tone}`} aria-hidden="true" />
                   Microphone {microphoneState.text.split(": ")[0]}
                 </span>
+                {nodeProblem && (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span className="lv-part">
+                      <i className="lv-dot tone-warn" aria-hidden="true" />
+                      Node {nodeProblem}
+                    </span>
+                  </>
+                )}
               </>
             ) : (
               (selected?.detail ?? "Pair a sensor node or add an IP camera in Sensors.")
@@ -788,33 +1056,9 @@ export default function LivePage({
             {warning}
           </p>
         ))}
-        <details className="lv-xp">
-          <summary>
-            <span className="lv-xp-t">Station now</span>
-            <span className="lv-xp-s">{stationSummary || "No readings yet"}</span>
-          </summary>
-          <dl className="lv-kv">
-            {facts.map((fact) => (
-              <div key={fact.label}>
-                <dt>{fact.label}</dt>
-                <dd>{fact.value}</dd>
-              </div>
-            ))}
-            {active && (
-              <>
-                <div>
-                  <dt>Camera</dt>
-                  <dd>{cameraState.text}</dd>
-                </div>
-                <div>
-                  <dt>Microphone</dt>
-                  <dd>{microphoneState.text}</dd>
-                </div>
-              </>
-            )}
-          </dl>
-        </details>
-        {controlNode && (
+        <StationBar facts={facts} heat={heat ? "Paused (too hot)" : slowed ? "Slowed by heat" : ""} />
+        {/* The node card only while not observing: then the dot on the picture says it. */}
+        {controlNode && !active && (
           <details className="lv-xp">
             <summary>
               <span className="lv-xp-t">{controlNode.name}</span>
@@ -826,7 +1070,8 @@ export default function LivePage({
             </summary>
             <div className="lv-node" aria-label={`${controlNode.name} controls`}>
               <span className="sensor-links">
-                {controlNode.status?.components.camera.present && (
+                {controlNode.status?.components.camera.present &&
+                  controlNode.video_source !== "ip" && (
                   <a
                     className="text-button"
                     href={sensorHref(controlNode.node_id, "camera")}

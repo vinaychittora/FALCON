@@ -20,6 +20,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from app.schemas import Event
 from app.schemas_evidence import EvidenceSession
+from app.services.outgoing import ARCHIVE_SOUND_NOTE
 from app.services.review_names import resolve_review_names
 from app.storage.evidence import EvidenceStore
 from app.storage.jsonl import adapter
@@ -361,12 +362,13 @@ def build_evidence_archive(
                 "surface_wet is a rain-plate wetness state (rain or dew), not a rainfall amount.\n"
                 "CSV text beginning with spreadsheet formula characters is prefixed with an apostrophe; JSONL retains original text.\n"
                 "manifest.json lists SHA-256 checksums of all other archive files.\n"
+                f"{ARCHIVE_SOUND_NOTE}\n"
             ))
             manifest = {
                 "format": "falcon-evidence-archive", "version": "1.0", "created_at": created_at,
                 "source_id": source_id, "scope": scope, "observations": event_count, "evidence_records": len(evidence),
                 "periodic_sensor_readings": sensor_count,
-                "camtrap_dp_validated": False, "warnings": warnings, "files": writer.files,
+                "camtrap_dp_validated": False, "sound": ARCHIVE_SOUND_NOTE, "warnings": warnings, "files": writer.files,
             }
             archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
         return path

@@ -158,23 +158,23 @@ def test_the_7_day_clear_takes_it_and_one_reviewed_record_keeps_it(tmp_path: Pat
         store.link(evidence, bout[1].event_id)
     events.review(kept[1].event_id, Review(status="unknown"))
     logs = ready(tmp_path / "logs")
-    done = retention.clear_hidden(database, store.root, logs / "retention.jsonl", datetime.now(UTC) + LATER)
+    done = retention.clear_untouched(database, store.root, logs / "retention.jsonl", datetime.now(UTC) + LATER)
     assert done["visits"] == 1
     left = events_left(database)
     assert {e.event_id for e in gone}.isdisjoint(left) and {e.event_id for e in kept} <= left
-    assert retention.clear_hidden(database, store.root, logs / "retention.jsonl",
+    assert retention.clear_untouched(database, store.root, logs / "retention.jsonl",
                                   datetime.now(UTC) + timedelta(days=6))["visits"] == 0
 
 
-def test_an_in_list_probable_bout_is_cleared_as_today(tmp_path: Path) -> None:
+def test_every_untouched_bout_is_cleared_likely_too(tmp_path: Path) -> None:
     database, store, events = setup(tmp_path)
     probable, likely = local("probable", 1000, 0.45), local("likely", 9000, 0.8)
     for event in (probable, likely):
         events.append(event)
     logs = ready(tmp_path / "logs")
-    retention.clear_hidden(database, store.root, logs / "retention.jsonl", datetime.now(UTC) + LATER)
+    retention.clear_untouched(database, store.root, logs / "retention.jsonl", datetime.now(UTC) + LATER)
     left = events_left(database)
-    assert probable.event_id not in left and likely.event_id in left
+    assert probable.event_id not in left and likely.event_id not in left  # since 12 Dec: shown ones too
 
 
 def test_never_counted_as_a_species_in_summary_or_export(tmp_path: Path) -> None:

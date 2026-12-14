@@ -28,11 +28,11 @@ import {
   type BeforeReview,
 } from "../api/reviewList";
 import { formatDateTime, fromLocalInput, toLocalInput } from "../api/format";
-import { hashQuery } from "../api/summary";
+import { rangeParams, readReviewAddress, reviewHash, type Period } from "../api/address";
 import Icon from "../components/Icon";
 import { useMediaQuery } from "../hooks/useMediaQuery";
 import { usePoll } from "../hooks/usePoll";
-import { usePersistentState } from "../hooks/usePersistentState";
+import { readPersistent, usePersistentState } from "../hooks/usePersistentState";
 import type { ReviewStatus } from "../types";
 import CertaintyLegend from "../ui/CertaintyLegend";
 import { type DecisionHandler } from "../ui/EncounterCard";
@@ -41,7 +41,6 @@ import { groupStays } from "../api/stays";
 import SpeciesChooser from "../ui/SpeciesChooser";
 import type { Taxon } from "./Taxa";
 
-type Period = "24h" | "7d" | "30d" | "all" | "custom";
 type SourceRow = {
   source_id: string;
   source_filename: string;
@@ -115,38 +114,40 @@ export default function ReviewPage({
   /** Review's counts changed: the navigation badge counts again. */
   onCounts?: () => void;
 }) {
-  const [period, setPeriod] = useState<Period>(() =>
-    typeof window !== "undefined" && hashQuery(window.location.hash, "source")
-      ? "all"
-      : "7d",
-  );
-  const [from, setFrom] = useState(() =>
-    toLocalInput(new Date(Date.now() - 86400_000)),
-  );
-  const [to, setTo] = useState(() => toLocalInput(new Date()));
-  const [scope, setScope] = useState<"live" | "all">("live");
-  // "#/review?source=…" opens one session (from the Summary page).
-  const [source, setSource] = useState(() =>
-    typeof window === "undefined"
-      ? ""
-      : hashQuery(window.location.hash, "source"),
-  );
-  // One switch for everything FALCON hides: unresolved pictures and 1-frame glimpses.
-  const [showHidden, setShowHidden] = usePersistentState<boolean>(
+  // Every filter lives in the address too (12 Dec 2026): "#/review?status=counted&species=…"
+  // opens a list from a Summary number, and Back returns to the list before.
+  // One switch for everything FALCON hides: unresolved pictures and 1-frame glimpses. Its
+  // remembered position applies when the address names no filter.
+  const [savedHidden, setSavedHidden] = usePersistentState<boolean>(
     "review.hidden",
     false,
   );
+  const [initial] = useState(() =>
+    readReviewAddress(typeof window === "undefined" ? "" : window.location.hash, {
+      showHidden: savedHidden,
+    }),
+  );
+  const [period, setPeriod] = useState<Period>(initial.period);
+  const [from, setFrom] = useState(
+    () => initial.from || toLocalInput(new Date(Date.now() - 86400_000)),
+  );
+  const [to, setTo] = useState(() => initial.to || toLocalInput(new Date()));
+  const [scope, setScope] = useState<"live" | "all">(initial.scope);
+  const [source, setSource] = useState(initial.source);
+  const [showHidden, setShowHidden] = useState(initial.showHidden);
   // Only unreviewed pictures the model gave no species, hidden ones included. Not
   // remembered across reloads, like Status: a forgotten narrowing would hide records.
-  const [unidentified, setUnidentified] = useState(false);
-  const [modality, setModality] = useState("");
-  const [status, setStatus] = useState("unreviewed");
-  const [query, setQuery] = useState("");
-  const [minScore, setMinScore] = useState("");
+  const [unidentified, setUnidentified] = useState(initial.unidentified);
+  const [modality, setModality] = useState(initial.modality);
+  const [status, setStatus] = useState(initial.status);
+  // The species chip: the exact final name a Summary row counts (scientific name).
+  const [species, setSpecies] = useState(initial.species);
+  const [query, setQuery] = useState(initial.query);
+  const [minScore, setMinScore] = useState(initial.minScore);
   // What is being typed; the list follows 400 ms after the last change (Enter at once), so
   // one list call and one set of counts go out per settled value, not one per letter.
-  const [queryText, setQueryText] = useState("");
-  const [scoreText, setScoreText] = useState("");
+  const [queryText, setQueryText] = useState(initial.query);
+  const [scoreText, setScoreText] = useState(initial.minScore);
   const settle = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -160,10 +161,13 @@ export default function ReviewPage({
   const bounds = periodBounds(period, from, to);
   // Status "Hidden": only what FALCON hid; the two switches mean nothing then.
   const hiddenStatus = status === "hidden";
+  // These take the server's counting pass (the Summary's); everything else stays as fast as before.
+  const decisive = !!species || modality === "seen_and_heard" || status === "counted";
   const baseFilters: EncounterFilters = {
     scope,
     source_id: source || undefined,
     modality: modality || undefined,
+    species: species || undefined,
     review_status: hiddenStatus ? "unreviewed" : status || undefined,
     q: query,
     min_score: minScore === "" ? null : Number(minScore),
@@ -171,7 +175,7 @@ export default function ReviewPage({
     hide_glimpses: !showHidden,
     unidentified: unidentified || undefined,
     include_discarded: status === "",
-    ...bounds,
+    ...rangeParams(period, bounds),
     limit: PAGE,
     offset,
   };
@@ -246,7 +250,8 @@ export default function ReviewPage({
     (signal) =>
       Promise.all(
         STATUSES.map(([value]) =>
-          value === "unreviewed"
+          // Verified + unreviewed is counted only while the counting pass is in use anyway.
+          value === "unreviewed" || (value === "counted" && !decisive)
             ? Promise.resolve(null)
             : fetchEncounters(
                 {
@@ -349,10 +354,62 @@ export default function ReviewPage({
     [],
   );
 
+  // The address follows the filters: a choice adds a history entry (Back undoes it), typing
+  // replaces the entry. Back or a link from another page sets the filters from the address.
+  const address = reviewHash({
+    status, period, from, to, modality, species, query, scope, source, minScore, showHidden, unidentified,
+  });
+  const addressNow = useRef(address);
+  const typing = useRef(false);
+  const firstAddress = useRef(true);
+  useEffect(() => {
+    addressNow.current = address;
+    if (typeof window === "undefined" || !/^#\/?review(\?|$)/.test(window.location.hash)) return;
+    if (window.location.hash !== address) {
+      if (typing.current || firstAddress.current)
+        window.history.replaceState(null, "", address);
+      else window.location.hash = address;
+    }
+    typing.current = false;
+    firstAddress.current = false;
+  }, [address]);
+  useEffect(() => {
+    const onHash = () => {
+      const hash = window.location.hash;
+      if (!/^#\/?review(\?|$)/.test(hash) || hash === addressNow.current) return;
+      const next = readReviewAddress(hash, { showHidden: readPersistent("review.hidden", false) });
+      clearTimeout(settle.current);
+      setStatus(next.status);
+      setPeriod(next.period);
+      if (next.from) setFrom(next.from);
+      if (next.to) setTo(next.to);
+      setModality(next.modality);
+      setSpecies(next.species);
+      setQuery(next.query);
+      setQueryText(next.query);
+      setMinScore(next.minScore);
+      setScoreText(next.minScore);
+      setScope(next.scope);
+      setSource(next.source);
+      setShowHidden(next.showHidden);
+      setUnidentified(next.unidentified);
+      setOffset(0);
+      setSelected(new Set());
+      setWholeList(false);
+      setKept(new Map());
+      setBulkDone(null);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const speciesName =
+    taxa.find((taxon) => taxon.scientific_name === species)?.common_name || species;
+
   /** Apply the typed species and score now, or 400 ms after the last change. */
   function applyTyped(nextQuery: string, nextScore: string, now = false) {
     clearTimeout(settle.current);
     const apply = () => {
+      typing.current = true;
       if (nextQuery !== query) changeFilter(setQuery)(nextQuery);
       if (nextScore !== minScore) changeFilter(setMinScore)(nextScore);
     };
@@ -589,6 +646,7 @@ export default function ReviewPage({
     showHidden,
     unidentified,
     minScore,
+    species: species ? speciesName : "",
   });
   const stays = groupStays(encounters);
   // Rows in front: the visits of this list; attached hidden ones are extra.
@@ -685,7 +743,10 @@ export default function ReviewPage({
                     id="review-from"
                     type="datetime-local"
                     value={from}
-                    onChange={(change) => changeFilter(setFrom)(change.target.value)}
+                    onChange={(change) => {
+                      typing.current = true;
+                      changeFilter(setFrom)(change.target.value);
+                    }}
                   />
                 </label>
                 <label>
@@ -694,7 +755,10 @@ export default function ReviewPage({
                     id="review-to"
                     type="datetime-local"
                     value={to}
-                    onChange={(change) => changeFilter(setTo)(change.target.value)}
+                    onChange={(change) => {
+                      typing.current = true;
+                      changeFilter(setTo)(change.target.value);
+                    }}
                   />
                 </label>
               </>
@@ -709,10 +773,11 @@ export default function ReviewPage({
                 <option value="">Video and sound</option>
                 <option value="visual">Video only</option>
                 <option value="audio">Sound only</option>
+                <option value="seen_and_heard">Seen and heard</option>
               </select>
             </label>
-            <label className="rl-species">
-              Species
+            <label className={`rl-species${species ? " has-chip" : ""}`}>
+              <span className="rl-species-t">Species</span>
               <input
                 id="review-search"
                 type="search"
@@ -734,6 +799,21 @@ export default function ReviewPage({
                   }
                 }}
               />
+              {species && (
+                <span className="rl-chip">
+                  <span title={species}>{speciesName}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove the species filter ${speciesName}`}
+                    onClick={(click) => {
+                      click.preventDefault();
+                      changeFilter(setSpecies)("");
+                    }}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </span>
+              )}
             </label>
             <label>
               Recordings
@@ -766,6 +846,8 @@ export default function ReviewPage({
                 ))}
               </select>
             </label>
+            {/* The two switches stand one above the other at desktop width (one column). */}
+            <div className="rl-switches">
             <label
               className={`rl-check rl-hidden-switch${hiddenStatus ? " off" : ""}`}
               title={hiddenStatus ? "Not used while Status is Hidden: the list shows only hidden records" : undefined}
@@ -775,11 +857,12 @@ export default function ReviewPage({
                 role="switch"
                 checked={showHidden}
                 disabled={hiddenStatus}
-                onChange={(change) =>
-                  changeFilter(setShowHidden)(change.target.checked)
-                }
+                onChange={(change) => {
+                  setSavedHidden(change.target.checked);
+                  changeFilter(setShowHidden)(change.target.checked);
+                }}
               />
-              <span title="Pictures with no species and no group, 1-frame glimpses, Probable sound records and sounds of birds not recorded in Rajasthan. Cleared 7 days after capture unless you review them.">
+              <span title="Pictures with no species and no group and 1-frame glimpses, cleared 7 days after capture unless you review them. Uncertain sound shows here for about an hour, then it is removed.">
                 Show hidden{hiddenCount !== null ? ` (${hiddenCount})` : ""}
               </span>
             </label>
@@ -800,6 +883,7 @@ export default function ReviewPage({
                 Unidentified only
               </span>
             </label>
+            </div>
             <label className="rl-score">
               Minimum score
               <input

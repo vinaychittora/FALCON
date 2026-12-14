@@ -25,6 +25,7 @@ from uuid import uuid4
 import numpy as np
 from PIL import Image
 
+from app.inference.area import rule_area
 from app.inference.birdnet import BirdNET
 from app.inference.bouts import SoundBouts
 from app.inference.classifier_models import classifier_versions
@@ -69,6 +70,11 @@ def pcm_level_dbfs(pcm: bytes) -> float:
         return -120.0
     rms = float(np.sqrt(np.mean(samples**2))) / 32768.0
     return round(20 * math.log10(rms), 1) if rms > 1e-6 else -120.0
+
+
+def area_text(roi: tuple[float, float, float, float]) -> str:
+    """The detection area as the Live page reads it (x0,y0,x1,y1 in shares of the frame)."""
+    return ",".join(f"{v:.3f}" for v in roi)
 
 
 class LiveService:
@@ -125,6 +131,10 @@ class LiveService:
         # where picture damage episodes are logged.
         self.restart_camera: Callable[[], object] | None = None
         self.camera_damage_log: Path | None = None
+        # Set by the app: whether the observed picture is a node's own camera (False for
+        # an IP camera, as a node's video source or observed directly). Read at start.
+        self.picture_from_node: Callable[[], bool] | None = None
+        self._node_picture = True
         self.node_temperature: Callable[[], float | None] | None = None  # observed node, for the night log
         self._keep_scenery: Callable[[bool], None] | None = None
         self._box_log: BoxEvidence | None = None
@@ -198,6 +208,9 @@ class LiveService:
                     else "disabled",
                     metrics={
                         "inference_status": "waiting for camera",
+                        # Known from the request: Live opens on the detection area from
+                        # the first second, not only once the models have loaded.
+                        "detection_area": area_text(request.config.roi),
                         "visual_frames": 0,
                         "visual_detections": 0,
                         "audio_detections": 0,
@@ -273,7 +286,10 @@ class LiveService:
         return self.state()
 
     def _scenery_path(self) -> Path:
-        return self.analyzer.settings.data_dir / "state" / "scenery.json"
+        """Scenery spots per video source: the node webcam keeps its file, the IP
+        camera has its own, so spots learned on one view never apply to the other."""
+        name = "scenery.json" if self._node_picture else "scenery-ip.json"
+        return self.analyzer.settings.data_dir / "state" / name
 
     def scenery(self) -> dict[str, object]:
         """Learned spots (the bowl, a stone): counts and each spot, so what FALCON
@@ -484,7 +500,9 @@ class LiveService:
             self._state.preview_timestamp_ms = frame.timestamp_ms
             self._state.metrics.update({"width": frame.rgb.shape[1], "height": frame.rgb.shape[0]})
         try:
-            switched = self._ir_filter.frame(frame.rgb) if self._ir_filter else None
+            # The magenta test fits the node's webcam only; an IP camera's infrared
+            # picture is grey, so it would log "colour" all night.
+            switched = self._ir_filter.frame(frame.rgb) if self._ir_filter and self._node_picture else None
             if switched:
                 with self._mutex:
                     self._state.metrics["camera_filter"] = switched
@@ -570,7 +588,9 @@ class LiveService:
 
     def _watch_picture(self) -> None:
         """Camera self-heal (see camera_heal): restart a camera whose picture stays damaged."""
-        heal = CameraHeal(self.restart_camera, self.camera_damage_log)
+        node = self._node_picture
+        # Only a node's camera can be restarted from here; an IP camera's damage is shown.
+        heal = CameraHeal(self.restart_camera if node else None, self.camera_damage_log)
         while not self._cancel.wait(CAMERA_CHECK_SECONDS):
             source = self._source
             if source is None:
@@ -578,7 +598,10 @@ class LiveService:
             shown = heal.check(getattr(source, "damaged_since", None), source.broken_frames, time.monotonic())
             with self._mutex:
                 if shown["camera_damaged_since"] and not self._state.metrics.get("camera_damaged_since"):
-                    self._message("The camera picture is still damaged after restarting the node's camera.")
+                    self._message(
+                        "The camera picture is still damaged after restarting the node's camera." if node
+                        else "The IP camera's picture keeps arriving damaged. Check the camera and its network."
+                    )
                 self._state.metrics.update(shown)
 
     def _chunk(self, chunk: AudioChunk) -> None:
@@ -631,6 +654,8 @@ class LiveService:
                         pre_seconds=config.clip_pre_seconds, post_seconds=config.clip_post_seconds,
                         stays=True,
                     )
+                    # Without Mask people the camera's packets are stored as they are.
+                    self._evidence.mask_people = bool(config.mask_people)
                 except Exception:
                     self._message("Evidence recording is unavailable. Observations will still be saved; check local storage.")
                     with self._mutex:
@@ -638,6 +663,12 @@ class LiveService:
             # torchvision.io configures PyAV logging at import. Import it before
             # the source establishes its credential-safe native logging policy.
             importlib.import_module("torchvision.io")
+            try:
+                self._node_picture = bool(self.picture_from_node()) if self.picture_from_node else True
+            except Exception:  # noqa: BLE001 - unknown: keep the node behaviour
+                self._node_picture = True
+            with self._mutex:
+                self._state.metrics["picture_source"] = "node" if self._node_picture else "ip"
             self._source = RTSPSource(
                 request.connection_url(),
                 self._cancel,
@@ -753,11 +784,15 @@ class LiveService:
             )
             # Visits form by motion, identity and position memory (spec Phase 1, P2).
             # Spots (the bowl) and visits cut by a restart are remembered on disk.
+            # EDGE, SMALL and the SIZE holds follow the detection area (inference/area.py).
+            rules_area = rule_area(config.roi)
+            with self._mutex:
+                self._state.metrics["detection_area"] = area_text(config.roi)
             visits = VisitEngine(
                 still_minutes=config.still_object_minutes, scenery_hours=config.scenery_forget_hours,
-                similarity=config.likely_similarity, gap=config.likely_margin,
+                similarity=config.likely_similarity, gap=config.likely_margin, area=rules_area,
             )
-            scenery_path = self.analyzer.settings.data_dir / "state" / "scenery.json"
+            scenery_path = self._scenery_path()
             visits.load(scenery_path, time.time())
             visit_store = VisitStore(self.analyzer.events.database)
             scenery_saved = [time.monotonic()]
@@ -788,7 +823,8 @@ class LiveService:
             def grade(visit_id: str, promoted: bool, frames: int, box: Any, top: Any) -> None:
                 """P5: a visit's tier by counting classified frames; it only rises."""
                 counter = counters.setdefault(visit_id, TierCounter(
-                    similarity=config.likely_similarity, gap=config.likely_margin, groups=groups))
+                    similarity=config.likely_similarity, gap=config.likely_margin, groups=groups,
+                    area=rules_area))
                 before = (counter.best.tier, counter.best.name) if counter.best else None
                 result = counter.add(time.time(), box, top)
                 if (result.tier, result.name) == before:
@@ -1204,7 +1240,6 @@ class LiveService:
                             else datetime.fromisoformat(self._state.started_at) + timedelta(milliseconds=chunk.start_ms)
                         ).date()
                         window_config = config.model_copy(update={"recording_date": heard_on})
-                    voices: list[tuple[int, int]] = []
                     # Second opinion: the same block through the Clean filter.
                     cleaned_wav = Path(directory) / "cleaned.wav"
                     cleaned: Path | None = cleaned_wav
@@ -1215,7 +1250,7 @@ class LiveService:
                         cleaned = None
                     events, metrics = birdnet.analyze(
                         wav, video, session_id, window_config, taxa, self._cancel, self._message,
-                        voice_segments=voices, cleaned=cleaned, shadow=shadow,
+                        cleaned=cleaned, shadow=shadow,
                     )
                 self._log_cleaned_only(shadow, chunk.start_ms)
                 for event in events:
@@ -1233,9 +1268,7 @@ class LiveService:
                     with self._mutex:
                         self._audio.append(event)
                 if self._evidence:
-                    self._evidence.audio(
-                        chunk, events, mute=[(a + chunk.start_ms, b + chunk.start_ms) for a, b in voices],
-                    )
+                    self._evidence.audio(chunk, events)
                 level = pcm_level_dbfs(chunk.pcm)
                 heard_at = datetime.now(UTC).isoformat(timespec="seconds")
                 self._log_sound_window(heard_at, level, metrics, len(events))

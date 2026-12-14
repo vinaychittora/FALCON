@@ -12,7 +12,6 @@ import {
   decisionSnapshot,
   itemFromEncounter,
   pickAction,
-  cardStatus,
   noteDraft,
   recordIdentity,
   tierText,
@@ -117,15 +116,5 @@ describe("note field", () => {
     expect(noteDraft(drafts, "a", "stored a")).toBe("typed on a");
     expect(noteDraft(drafts, "b", "stored b")).toBe("stored b");
     expect(noteDraft(drafts, "c", null)).toBe("");
-  });
-});
-
-describe("card status pill", () => {
-  it("reads Confirmed when the stored correction is the model's own species", () => {
-    const confirmed = visual({}, { status: "corrected", corrected_taxon_id: 1, corrected_scientific_name: robin.scientific_name, corrected_common_name: robin.common_name });
-    expect(cardStatus("corrected", confirmed).label).toBe("Confirmed");
-    const corrected = visual({}, { status: "corrected", corrected_taxon_id: 2, corrected_scientific_name: sparrow.scientific_name, corrected_common_name: sparrow.common_name });
-    expect(cardStatus("corrected", corrected).label).toBe("Confirmed · corrected");
-    expect(cardStatus("unknown", visual({}, { status: "unknown" })).label).toBe("Unsure");
   });
 });

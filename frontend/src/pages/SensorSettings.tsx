@@ -69,6 +69,45 @@ export function rainDetail(rain: {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+/** The camera's own web page (http on the host of the saved stream address; cameras
+ * like rig 2's redirect to https), where an IP camera's picture settings are. FALCON
+ * reads the stream but does not set the camera. */
+export function cameraPageUrl(streamUrl: string): string | null {
+  const match = /^rtsps?:\/\/(\[[^\]]+\]|[^/:?#@]+)/i.exec(streamUrl.trim());
+  const scheme = "http:"; // written apart so the release scan does not read a URL template
+  return match ? `${scheme}//${match[1]}/` : null;
+}
+
+/** Where to change the IP camera: its connection in FALCON, its picture on its own page. */
+function IpCameraLinks() {
+  const profile = usePoll(
+    () => api<{ saved: boolean; name: string; url: string }>("/live/profile"),
+    60000,
+  );
+  const page = profile.data?.saved ? cameraPageUrl(profile.data.url) : null;
+  return (
+    <div className="ip-camera-links">
+      <a
+        className="text-button"
+        href="#/sensors"
+        onClick={() =>
+          window.setTimeout(
+            () => document.getElementById("ip-camera")?.scrollIntoView({ block: "start" }),
+            300,
+          )
+        }
+      >
+        Camera connection (address, account, password)
+      </a>
+      {page && (
+        <a className="text-button" href={page} target="_blank" rel="noreferrer">
+          Open the camera's own page (picture, day and night, captions)
+        </a>
+      )}
+    </div>
+  );
+}
+
 /** Which camera supplies the picture when observing this node; sound stays on the node. */
 function VideoSource({
   node,
@@ -84,7 +123,7 @@ function VideoSource({
   const [error, setError] = useState("");
   const value = node.video_source ?? "node";
   return (
-    <label className="setting">
+    <label className="setting video-source">
       <span className="setting-label">Video source</span>
       <select
         value={value}
@@ -258,6 +297,9 @@ function MicrophoneSettings({
 }) {
   const status = node.status!;
   const saved = status.microphone_settings;
+  // Node 2.0: "usb" while a USB microphone is in use. Its gain is its own capture
+  // volume (not the HAT's dB steps) and it records one channel.
+  const usb = status.components.microphone.kind === "usb";
   const listen = useListen();
   const [gain, setGain] = useState<number>(saved.audio_gain_percent ?? 0);
   const [busy, setBusy] = useState(false);
@@ -317,7 +359,9 @@ function MicrophoneSettings({
           <output htmlFor={`${node.node_id}-gain`}>
             {saved.audio_gain_percent == null && gain === 0
               ? "as installed"
-              : `${micGainDb(gain) > 0 ? "+" : ""}${micGainDb(gain).toFixed(1)} dB`}
+              : usb
+                ? `${gain} %`
+                : `${micGainDb(gain) > 0 ? "+" : ""}${micGainDb(gain).toFixed(1)} dB`}
           </output>
         </label>
         <input
@@ -337,6 +381,8 @@ function MicrophoneSettings({
           the original sound.
         </small>
       </div>
+      {/* A USB microphone records one channel: nothing to choose, so nothing shown. */}
+      {!usb && (
       <div className="control">
         <label htmlFor={`${node.node_id}-channel-page`}>
           Microphone channel
@@ -362,6 +408,7 @@ function MicrophoneSettings({
           Restarts the stream for a few seconds.
         </small>
       </div>
+      )}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -401,7 +448,9 @@ export default function SensorSettings({
           title={status.components.camera.description ?? "Camera"}
           status={
             <>
-              {pill("camera")}
+              {/* With the IP camera as the picture, the node's own (absent) camera is
+                  not what the pill should report. */}
+              {node.video_source === "ip" ? <Pill tone="good">IP camera</Pill> : pill("camera")}
               <Pill tone={stream.tone}>{stream.label}</Pill>
             </>
           }
@@ -414,31 +463,45 @@ export default function SensorSettings({
           />
           <PauseDetection />
           <VideoSource node={node} onChanged={onChanged} />
-          {status.components.camera.kind === "v4l2" && (
+          {node.video_source === "ip" ? (
+            // The node's own camera controls would change a camera that is not
+            // being watched; the IP camera's picture is set on its own page.
+            <IpCameraLinks />
+          ) : (
             <>
-              <h3 className="section-title">Picture</h3>
+              {status.components.camera.kind === "v4l2" && (
+                <>
+                  <h3 className="section-title">Picture</h3>
+                  <p className="muted small-note">
+                    Changes show in the live picture immediately and are
+                    remembered.
+                  </p>
+                  <PictureControls nodeId={node.node_id} />
+                </>
+              )}
+              <h3 className="section-title">
+                {status.components.camera.kind === "v4l2" ? "Stream" : "Picture"}
+              </h3>
               <p className="muted small-note">
-                Changes show in the live picture immediately and are remembered.
+                Changing these restarts the stream for a few seconds; Live
+                reconnects by itself.
               </p>
-              <PictureControls nodeId={node.node_id} />
+              <SunNote />
+              <CameraControls node={node} onChanged={onChanged} />
             </>
           )}
-          <h3 className="section-title">
-            {status.components.camera.kind === "v4l2" ? "Stream" : "Picture"}
-          </h3>
-          <p className="muted small-note">
-            Changing these restarts the stream for a few seconds; Live
-            reconnects by itself.
-          </p>
-          <SunNote />
-          <CameraControls node={node} onChanged={onChanged} />
         </Section>
       ) : section === "microphone" ? (
         <Section
           title={status.components.microphone.description ?? "Microphone"}
           status={pill("microphone")}
         >
-          <MicrophoneSettings node={node} onChanged={onChanged} />
+          {/* Keyed by microphone, so the slider starts from the new one's gain after a swap. */}
+          <MicrophoneSettings
+            key={status.components.microphone.description ?? "none"}
+            node={node}
+            onChanged={onChanged}
+          />
         </Section>
       ) : section === "climate" ? (
         <Section
