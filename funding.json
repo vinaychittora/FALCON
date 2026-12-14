@@ -1,0 +1,326 @@
+JSON
+now
+8 of 10
+{
+  "version": "v1.0.0",
+  "entity": {
+    "type": "individual",
+    "role": "owner",
+    "name": "Vinay Chittora",
+    "email": "vinay.chittora@gmail.com",
+    "description": "I am a software engineer by profession. For the last year I have been moving towards full-time conservation work. I have long been interested in nature and birdwatching, and in learning about the wildlife and ecosystems around Kota, Rajasthan, where I live. I now work part time to pay my bills and spend the rest of my time surveying and documenting the wildlife of my area. FALCON is the open-source tool I built for that work.",
+    "webpageUrl": {
+      "url": "https://github.com/vinaychittora"
+    }
+  },
+  "projects": [
+    {
+      "guid": "falcon",
+      "name": "FALCON",
+      "description": "FALCON (Field Acoustic, Lens & Climate Observation Node) is an open-source wildlife monitoring station that anyone can build. A sensor node, a Raspberry Pi with a camera, a microphone, a weather sensor and a rain plate, streams to a computer that finds animals in the video, suggests the species, names bird calls with BirdNET, records each visit and notes the weather. A person reviews every record in a web page and exports a dataset in the Camtrap DP standard for researchers. Everything runs on the user's own hardware; nothing goes to a cloud service unless the user posts a record to iNaturalist. Results from one node in a backyard in Kota, Rajasthan, 7 to 24 November 2026: 34 species verified by a person (15 seen on camera, 19 heard only), 385 camera visits and 641 sound records; BirdNET named the bird right in 616 of the 641 sound records. Version 2.1 was released on 14 December 2026. Photos, the species list and the build: https://mhtr.in/falcon/ . Discussion with other practitioners on WILDLABS: https://wildlabs.net/en/discussion/falcon-open-source-camera-sound-weather-node-34-species-backyard-rajasthan",
+      "webpageUrl": {
+        "url": "https://github.com/vinaychittora/FALCON"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/vinaychittora/FALCON"
+      },
+      "licenses": [
+        "spdx:AGPL-3.0-only"
+      ],
+      "tags": [
+        "wildlife-monitoring",
+        "conservation",
+        "bioacoustics",
+        "camera-trap",
+        "birds",
+        "biodiversity",
+        "raspberry-pi",
+        "open-hardware",
+        "citizen-science",
+        "india"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "bank-transfer",
+        "type": "bank",
+        "address": "",
+        "description": "Bank transfer in INR to my bank account in India. Account details on request by email."
+      },
+      {
+        "guid": "github-sponsors",
+        "type": "payment-provider",
+        "address": "https://github.com/sponsors/vinaychittora",
+        "description": "GitHub Sponsors, monthly or one-time."
+      },
+      {
+        "guid": "buy-me-a-coffee",
+        "type": "payment-provider",
+        "address": "https://buymeacoffee.com/caneandcamera",
+        "description": "Buy Me a Coffee, small one-time support. Please write FALCON in the message."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "m1-field-unit-design",
+        "status": "active",
+        "name": "Milestone 1 (months 1 to 3): one-cable field unit with a 3D-printed enclosure",
+        "description": "Design FALCON as a single outdoor unit fed by one PoE cable: camera, microphone, weather sensors and Raspberry Pi in a 3D-printed enclosure with printed mounts. Build the first unit and test it outdoors. Publish the printable files, the parts list and a build guide in the repository. Budget: first unit INR 30,000, 3D printing of prototypes INR 35,000, my time INR 90,000. One public update in the quarter.",
+        "amount": 155000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      },
+      {
+        "guid": "m2-three-test-units",
+        "status": "active",
+        "name": "Milestone 2 (months 4 to 6): three test units in the field",
+        "description": "Build two more units and place all three with nature groups or researchers outside my home. Each partner runs FALCON on their own computer. Installation without the command line: plug in, open a web page, start. Budget: two units INR 60,000, printed enclosures and mounts for the three units INR 15,000, my time INR 90,000. One public update or session in the quarter.",
+        "amount": 165000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      },
+      {
+        "guid": "m3-fixes-and-guides",
+        "status": "active",
+        "name": "Milestone 3 (months 7 to 9): fixes from field use, guides in English and Hindi",
+        "description": "Fix what the testers report, in the hardware and in the software. Write the installation guide and the user guide in English and Hindi. Publish a summary of what the three units recorded, with the partners' consent. Budget: my time INR 90,000. One public update or session in the quarter.",
+        "amount": 90000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      },
+      {
+        "guid": "m4-public-release",
+        "status": "active",
+        "name": "Milestone 4 (months 10 to 12): public release of the field-ready FALCON",
+        "description": "Release the field-ready version: software, printable enclosure and mount files, parts list and guides, so that anyone can build or copy a unit. Publish a report of the year: what worked, what failed and the real cost per unit. Budget: my time INR 90,000. One public session or write-up in the quarter.",
+        "amount": 90000,
+        "currency": "INR",
+        "frequency": "one-time",
+        "channels": [
+          "bank-transfer"
+        ]
+      }
+    ],
+    "history": [
+      {
+        "year": 2026,
+        "income": 19100,
+        "expenses": 10800,
+        "taxes": 0,
+        "currency": "INR",
+        "description": "About INR 19,100 from five individual supporters. About INR 10,800 of it bought the camera, microphone and PoE extender of the second build. No grant so far."
+      }
+    ]
+  }
+}
+ 
+
+Please type this line here, so I can take new frames out of your recordings:
+
+Prepare better bird stills for the WILDLABS post from FALCON, cut to the bowl, read only
+
+The search for the sharpest frames of White-breasted Waterhen, Bluethroat and Laughing Dove among your confirmed visits starts now, each cut to the whole bowl.
+
+2:12 PM
+
+Prepare better bird stills for the WILDLABS post from FALCON, cut to the bowl, read only
+
+2:16 PM
+
+Thanks. The frames are being picked and cut on your PC now. I check each one before you get them.
+
+2:17 PM
+
+post-bluethroat.jpg is ready and good to use. Press F5 in the folder to see it. It is from the old camera (21 Nov), because the new one has no Bluethroat visit yet.
+
+Please leave post-laughing-dove.jpg and post-oriental-magpie-robin.jpg alone. Both are from 23 Nov, the afternoon the old camera showed everything red. I am having them replaced with true-colour frames now.
+
+2:24 PM
+
+Seven pictures are in the folder now (press F5). I looked at each one: true colour, the whole bowl, the bird large, no hidden data in the files.
+
+Best first:
+
+post-bluethroat-2.jpg: male Bluethroat at the rim, blue throat showing (16 Nov)
+post-house-sparrow.jpg: male House Sparrow in the sun (22 Nov)
+post-red-vented-bulbul.jpg: Red-vented Bulbul with the crest up (24 Nov)
+post-oriental-magpie-robin.jpg: Magpie-Robin bathing (8 Nov)
+post-white-breasted-waterhen-bw.jpg: the waterhen bending to the water (19 Nov). It is black and white, because its only visit was recorded pink. Your call.
+post-bluethroat.jpg: Bluethroat wet after a bath (21 Nov)
+post-laughing-dove.jpg: Laughing Dove drinking (25 Nov), seen from behind. I am checking that visit for a frame with its head.
+
+All seven are from the old webcam. Dove, bulbul and sparrow show a small bright patch in the top-left corner, probably the far wall, without any detail.
+
+One thing in FALCON: the 16 Nov visit is stored as "Sulphur-bellied Warbler / Bluethroat" and confirmed. The picture shows a Bluethroat, so that record may want a correction in Review.
+
+The dove picture is replaced. post-laughing-dove.jpg now shows the dove side-on on the rim with its head up, eye and bill clear, in true colour. Press F5 to see it. It belongs with the good ones now.
+
+53m ago
+
+done.
+
+what is next?
+
+52m ago
+
+Good. I am going through the open points and name the one I would do next in a moment.
+
+51m ago
+
+isd the fumding fort github went through and fine?
+
+51m ago
+
+Checking the funding file on the public repository and the Sponsor button now.
+
+Mostly yes. I looked at the public pages signed out, the way a visitor sees them:
+
+Your GitHub Sponsors page is live. github.com/sponsors/vinaychittora shows "Become a sponsor" with monthly and one-time tiers.
+.github/FUNDING.yml is on main since your merge of 11:58, with the two right lines and no warning.
+Your Buy Me a Coffee page opens.
+
+One thing is missing: the FALCON repository page shows no Sponsor button, although the README says "Sponsor the work (button above)". The fix is one tick. On the FALCON repository open Settings, General, Features, and tick Sponsorships.
+
+Whether payouts are set up (bank and tax details) shows only in your Sponsors dashboard. I cannot see that.
+
+Next after the tick: the FOSS United grant email. Its draft is waiting in Find funding and visibility for FALCON.
+
+46m ago
+
+done. wildlabs and github sponsponsership is done. now what is left? the emails rright?
+
+25m ago
+
+Yes, the emails are what is left: FOSS United and the two researchers. I am pulling up the drafts now.
+
+Yes, three emails are left, and the Sponsor box now shows on your repository page. All three drafts are in the FALCON funding kit.
+
+FOSS United grant, to grants@fossunited.org. Fill in two things first: the budget (the total, and the hardware cost for three test units) and two lines about yourself.
+Dr Robin Vijayan, IISER Tirupati. Ready as it is. Write the greeting as "Dear Dr Robin Vijayan". He publishes as V. V. Robin, so "Dr Vijayan" may be the wrong half of his name.
+Dr Manjari Jain, IISER Mohali. Same text with the two changes noted in the kit.
+
+For 2 and 3 you need each address from the institute's faculty page. I can look both up if you want.
+
+The drafts use the same figures as your page and post, so nothing needs refreshing. One small optional thing after the emails: the Sponsors link and a line for researchers on mhtr.in/falcon.
+
+Sources for the name: IISER Tirupati faculty page, PeerJ profile
+
+23m ago
+
+Search your confirmed visits for good frames
+
+Look at the first three pictures: the Bluethroat passes, the dove and the robin are from the red afternoon of 23 Nov
+
+Replace the dove and the robin with true-colour frames, add the waterhen and more species
+
+Look at every new picture myself: all seven pass
+
+Tell you which files to use
+
+Replace the dove picture with a frame that shows its head
+
+where do i fill budget? not sure what is the right amo9unt?
+
+21m ago
+
+In the FOSS United draft, at the two [ ] gaps in the Budget line. I am working out a sensible amount now.
+
+In the funding kit, the FOSS United draft has a paragraph that starts with "Budget." It has two gaps marked [ ]. You can type straight into the kit, or fill them after pasting the text into your email.
+
+My suggestion: Rs 5,00,000 in total, with test-unit hardware about Rs 90,000.
+
+FOSS United's grants are mostly Rs 3 to 7 lakh for a year, so 5 lakh sits in the middle of what they give.
+One complete unit costs about Rs 25,000. Your camera, extender and microphone came to about Rs 10,800. The Pi, PoE injector and splitter, sensors, box, memory card and long cable add roughly Rs 13,000 to 14,000, which is my estimate, so correct it if you paid differently. Three units make Rs 75,000, plus Rs 15,000 for courier and spare parts.
+The rest, Rs 4,10,000, is your time for twelve months.
+
+The amount is your call. If their online form is open instead of paused, the same two figures go there.
+
+One correction before you send anything. FOSS United's application form seems to take a link to a funding.json file instead of an email, and the amount would go into that file. I am reading their form and rules now and come back with the exact steps and the amount.
+
+17m ago
+
+90k per unit?
+
+isnt that too much?
+
+we should also include 3d printing cost for mounts and properly designed hardware.
+
+in about me section we can add. i am a software engineer by profession and now leahning towards conservation work full time for the last 1 year. i have been generally intrested in nature and birdwatching and learning about wildlife and ecosystemn around my area. and now taken a part time job to pay my bills and rest of the time i am working on survaying and documenting wildlife around my area.
+
+13m ago
+
+No. Rs 90,000 was for all three test units together, not for one. One unit is about Rs 25,000, and the other Rs 15,000 was courier and spares.
+
+You are right about the printed parts. I keep the total at Rs 5,00,000 and add a line for them:
+
+Three test units: Rs 90,000
+Properly designed enclosure and mounts, 3D printed (test prints, final prints for three units, window and seals): Rs 50,000. This is my estimate, not a quote.
+Your time for twelve months: Rs 3,60,000
+
+If you have a real printing price, give me the figure and I change that line.
+
+Where it goes: FOSS United's form takes only your email and a link to a file funding.json in your repository, and the amount sits in that file. I am preparing that file now.
+
+Good, that goes into the file as your "About me". I tidy the wording and show it to you together with the file.
+
+10m ago
+
+Read FOSS United's form and rules (the form takes your email and a link to funding.json)
+
+Budget proposed: Rs 5,00,000 over twelve months, with 3D printing included
+
+Read how FOSS United's site checks the file (its public source code)
+
+Writing funding.json with your About me, the project and four milestones
+
+Test the file with the official checker's own code
+
+Give you the file and the steps to put it on GitHub and submit the form
+
+The file is ready and attached: funding.json. I ran it through the checker code that FOSS United's form uses, and it passes.
+
+Your About me, tidied:
+
+I am a software engineer by profession. For the last year I have been moving towards full-time conservation work. I have long been interested in nature and birdwatching, and in learning about the wildlife and ecosystems around Kota, Rajasthan, where I live. I now work part time to pay my bills and spend the rest of my time surveying and documenting the wildlife of my area. FALCON is the open-source tool I built for that work.
+
+The Rs 5,00,000 stands in it as four milestones of three months each:
+
+One-cable unit with a 3D-printed enclosure, first unit built and tested: Rs 1,55,000
+Three test units placed with nature groups or researchers: Rs 1,65,000
+Fixes from their use, guides in English and Hindi: Rs 90,000
+Public release and a report of the year: Rs 90,000
+
+Everything in this file is public, on GitHub and on FOSS United's directory page. That includes the amounts and your Gmail address, the one that already shows on your commits. I named Kota, as your README does.
+
+json
+
+funding.json
+
+If the file is right for you, put it on GitHub:
+
+Open https://github.com/vinaychittora/FALCON/new/main?filename=funding.json (if the name box is empty, type funding.json).
+Paste the whole text of the attached file.
+Commit with a pull request and merge it, as you did for FUNDING.yml.
+
+Then write this here:
+
+merged
+
+I then check the live file and give you the link for FOSS United's form. If you want something changed first, tell me what.
+
+Architecting
+12m 32s
+6 artifacts
+
+
